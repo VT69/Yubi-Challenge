@@ -22,6 +22,8 @@ with this file, this file wins. Each entry records the decision, why, and where 
 | DEC-15 | accepted | Canonical JSON = Pydantic JSON mode + sorted keys, compact, UTF-8, no NaN |
 | DEC-16 | accepted | Snapshot and event field shapes chosen in T02 |
 | DEC-17 | accepted | `tests` is importable as a package (`pythonpath = ["."]`, isort first-party) |
+| DEC-18 | proposed | Policy schema: nested tags (`kind` → `check`/`pattern`); same-day calling windows only |
+| DEC-19 | proposed | Registry is id-sorted and immutable; `pack_hash` = sha256 of the canonical validated pack |
 
 ---
 
@@ -133,3 +135,34 @@ ARCHITECTURE §5 leaves these open. Chosen:
 **Decision.** `pyproject.toml` sets pytest `pythonpath = ["."]` and adds `tests` to ruff isort
 `known-first-party`, so tests write `from tests.strategies import ...`.
 **Why.** This is explicit and doesn't depend on pytest's rootdir/conftest `sys.path` side effects.
+
+## DEC-18 — Policy schema shape and calling windows (T03)
+
+**Decision.**
+- A policy entry is a Pydantic union tagged by `kind`. Structural entries carry a second tag,
+  `check` (`calling_window`, `frequency_cap`, `consent`, `amount_match`), and temporal entries
+  are tagged by `pattern`. This adds a `check` field that the ARCHITECTURE §4.1 example lacks,
+  so each structural entry's `params` is a typed model, not a free dict.
+- Event references are `event.<kind>` (must be an `EventKind`) or `signal.<name>` (derived by
+  normalization or detectors). Hybrid triggers must be signals.
+- **Calling windows are same-day:** `start < end` strictly, as quoted `"HH:MM"`. A window that
+  crosses midnight (e.g. 20:00–06:00) or an empty window is rejected at load time. Unquoted YAML
+  times (`19:00` → 1140 in YAML 1.1) are rejected with a hint to quote them.
+- Each policy has one deciding `tier`: structural, temporal and hybrid → 0; lexical → 1;
+  classifier → 2.
+
+**Why.** Collections calling rules are daytime windows. An overnight window is most likely a typo
+(swapped start/end) that would invert the rule, so failing loudly at load time is the fail-closed
+choice, and INV-01 then needs no wrap-around branch. If a real overnight window is ever needed, it
+is an explicit schema change.
+
+## DEC-19 — Registry and pack hash (T03)
+
+**Decision.** `PolicyRegistry` is a read-only `Mapping[str, Policy]`, ordered by id, that rejects
+duplicate ids. `pack_hash` = sha256 of `canonical_json(PolicyPack)` (DEC-15), where the pack is the
+*validated* model with policies sorted by id. The loader rejects duplicate YAML keys and reports
+every invalid entry with the file name and policy id.
+**Why.** The hash is independent of key order, policy order, comments, formatting and explicitly
+written defaults. It changes when any effective value changes. Hashing the validated model, not
+the raw text, ties the hash to what the engine actually runs.
+

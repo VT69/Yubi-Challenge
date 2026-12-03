@@ -1,0 +1,254 @@
+"""Policy entry schema: the kind/check/pattern unions and their field validation."""
+
+from datetime import time
+from typing import Any
+
+import pytest
+from pydantic import TypeAdapter, ValidationError
+
+from argus.domain.enums import Tier
+from argus.policies.schema import (
+    AbsencePolicy,
+    BoundedExistencePolicy,
+    CallingWindowPolicy,
+    ClassifierPolicy,
+    ConsentPolicy,
+    HybridPolicy,
+    LexicalPolicy,
+    Policy,
+    PolicyEntry,
+    PrecedencePolicy,
+    ResponsePolicy,
+)
+from tests import policy_samples as s
+
+pytestmark = pytest.mark.unit
+
+ENTRY = TypeAdapter[Policy](PolicyEntry)
+
+
+def validate(raw: dict[str, Any]) -> Policy:
+    return ENTRY.validate_python(raw)
+
+
+def rejects(raw: dict[str, Any], *fragments: str) -> None:
+    with pytest.raises(ValidationError) as info:
+        validate(raw)
+    text = str(info.value)
+    for fragment in fragments:
+        assert fragment in text, text
+
+
+# ------------------------------------------------------------------ the tagged union
+
+
+def test_each_kind_validates_to_its_model() -> None:
+    assert isinstance(validate(s.calling_window()), CallingWindowPolicy)
+    assert isinstance(validate(s.precedence()), PrecedencePolicy)
+    assert isinstance(validate(s.classifier()), ClassifierPolicy)
+    assert isinstance(validate(s.hybrid()), HybridPolicy)
+    lexical = {**s.classifier(), "kind": "lexical", "lexicons": ["lexicons/threat.yaml"]}
+    for key in ("head", "alpha", "review_budget"):
+        del lexical[key]
+    assert isinstance(validate(lexical), LexicalPolicy)
+
+
+def test_unknown_kind_is_rejected() -> None:
+    rejects({**s.precedence(), "kind": "regex"}, "'regex'", "kind")
+
+
+def test_unknown_temporal_pattern_is_rejected() -> None:
+    rejects({**s.precedence(), "pattern": "eventually"}, "'eventually'", "pattern")
+
+
+def test_missing_pattern_is_rejected() -> None:
+    raw = s.precedence()
+    del raw["pattern"]
+    rejects(raw, "pattern")
+
+
+def test_unknown_structural_check_is_rejected() -> None:
+    rejects({**s.calling_window(), "check": "weekend_ban"}, "'weekend_ban'", "check")
+
+
+def test_misspelled_field_is_rejected_not_ignored() -> None:
+    rejects(s.precedence(severty="HIGH"), "severty", "Extra inputs are not permitted")
+
+
+def test_tier_and_ref() -> None:
+    assert validate(s.calling_window()).tier is Tier.STRUCTURAL
+    assert validate(s.precedence()).tier is Tier.STRUCTURAL
+    assert validate(s.hybrid()).tier is Tier.STRUCTURAL
+    assert validate(s.classifier()).tier is Tier.CLASSIFIER
+    assert validate(s.precedence(version="1.2.0")).ref == "INV-05@1.2.0"
+
+
+def test_entries_are_frozen() -> None:
+    policy = validate(s.precedence())
+    with pytest.raises(ValidationError):
+        policy.severity = "CRITICAL"  # type: ignore[assignment]
+
+
+# ------------------------------------------------------------------ common fields
+
+
+@pytest.mark.parametrize("version", ["1.0.0", "0.1.0", "10.20.30", "1.2.3-rc.1+build.5"])
+def test_valid_semver(version: str) -> None:
+    assert validate(s.precedence(version=version)).version == version
+
+
+@pytest.mark.parametrize("version", ["1.0", "v1.0.0", "01.0.0", "1.0.0.0", "1.0.0-", ""])
+def test_bad_semver_is_rejected(version: str) -> None:
+    rejects(s.precedence(version=version), "semantic version")
+
+
+def test_numeric_version_is_rejected() -> None:
+    # YAML reads an unquoted 1.0 as a float; it must not be coerced to "1.0".
+    rejects(s.precedence(version=1.0), "version")
+
+
+@pytest.mark.parametrize("policy_id", ["inv-01", "INV01", "INV-1", "INV-01 ", ""])
+def test_bad_id_is_rejected(policy_id: str) -> None:
+    rejects(s.precedence(id=policy_id), "id")
+
+
+def test_unknown_severity_is_rejected() -> None:
+    rejects(s.precedence(severity="LOW"), "severity")
+
+
+# ------------------------------------------------------------------ calling window (DEC-18)
+
+
+def test_calling_window_parses_times() -> None:
+    policy = validate(s.calling_window("08:00", "19:00"))
+    assert isinstance(policy, CallingWindowPolicy)
+    assert (policy.params.start, policy.params.end) == (time(8), time(19))
+    assert policy.params.tz_source == "customer"
+
+
+def test_calling_window_full_day_bounds_are_allowed() -> None:
+    policy = validate(s.calling_window("00:00", "23:59"))
+    assert isinstance(policy, CallingWindowPolicy)
+
+
+def test_overnight_window_is_rejected() -> None:
+    """A window that crosses midnight (20:00-06:00) is rejected, never wrapped (DEC-18)."""
+    rejects(s.calling_window("20:00", "06:00"), "cross midnight")
+
+
+def test_empty_window_is_rejected() -> None:
+    rejects(s.calling_window("09:00", "09:00"), "must be before end")
+
+
+def test_unquoted_yaml_time_gets_a_quoting_hint() -> None:
+    # What yaml.safe_load produces for an unquoted 19:00.
+    rejects(s.calling_window("08:00", 1140), "quote it")
+
+
+@pytest.mark.parametrize("value", ["8:00", "24:00", "19:60", "19:00:00", "7pm", ""])
+def test_malformed_time_is_rejected(value: str) -> None:
+    rejects(s.calling_window(start=value), "HH:MM")
+
+
+def test_calling_window_rejects_unknown_tz_source() -> None:
+    raw = s.calling_window()
+    raw["params"]["tz_source"] = "agent"
+    rejects(raw, "tz_source")
+
+
+def test_calling_window_requires_params() -> None:
+    raw = s.calling_window()
+    del raw["params"]
+    rejects(raw, "params")
+
+
+# ------------------------------------------------------------------ other structural checks
+
+
+def test_frequency_cap_day_must_not_exceed_week() -> None:
+    raw = {**s.calling_window(), "check": "frequency_cap"}
+    raw["params"] = {"max_per_day": 3, "max_per_week": 7}
+    assert validate(raw).tier is Tier.STRUCTURAL
+    raw["params"] = {"max_per_day": 8, "max_per_week": 7}
+    rejects(raw, "max_per_day 8 > max_per_week 7")
+    raw["params"] = {"max_per_day": 0, "max_per_week": 7}
+    rejects(raw, "max_per_day")
+
+
+def test_consent_check_needs_no_params_and_accepts_none() -> None:
+    raw = {**s.calling_window(), "check": "consent"}
+    del raw["params"]
+    assert isinstance(validate(raw), ConsentPolicy)
+    rejects({**raw, "params": {"window": 1}}, "window")
+
+
+# ------------------------------------------------------------------ temporal patterns
+
+
+def test_event_references_are_checked() -> None:
+    rejects(s.precedence(cause="event.identity_verifed"), "unknown platform event")
+    rejects(s.precedence(cause="identity_verified"), "not an event reference")
+    rejects(s.precedence(cause="signal.Bad-Name"), "not an event reference")
+
+
+def test_precedence_cause_and_effect_must_differ() -> None:
+    rejects(s.precedence(effect="event.identity_verified"), "both")
+
+
+def test_absence_and_response_patterns() -> None:
+    absence = {**s.precedence(), "pattern": "absence", "event": "signal.agent_pii"}
+    del absence["cause"], absence["effect"]
+    assert isinstance(validate(absence), AbsencePolicy)
+
+    response = {
+        **s.precedence(),
+        "pattern": "response",
+        "trigger": "signal.hardship_cue",
+        "response": "event.transfer_offered",
+        "within_turns": 2,
+    }
+    del response["cause"], response["effect"]
+    assert isinstance(validate(response), ResponsePolicy)
+    rejects({**response, "within_turns": 0}, "within_turns")
+    rejects({**response, "response": "signal.hardship_cue"}, "both")
+
+
+def test_bounded_existence_needs_a_bound() -> None:
+    raw = {**s.precedence(), "pattern": "bounded_existence", "event": "signal.ai_disclosure"}
+    del raw["cause"], raw["effect"]
+    rejects(raw, "needs within_turns")
+    policy = validate({**raw, "within_turns": 3})
+    assert isinstance(policy, BoundedExistencePolicy)
+    assert policy.within_ms is None
+    assert isinstance(validate({**raw, "within_ms": 30_000}), BoundedExistencePolicy)
+
+
+# ------------------------------------------------------------------ classifier and hybrid
+
+
+@pytest.mark.parametrize("alpha", [0.0, 1.0, -0.1, 1, float("nan")])
+def test_classifier_alpha_must_be_an_open_fraction(alpha: float) -> None:
+    rejects(s.classifier(alpha=alpha), "alpha")
+
+
+def test_classifier_requires_threshold_spec() -> None:
+    """A scored policy without alpha/review_budget cannot be loaded (DEC-10 backstop)."""
+    for key in ("head", "alpha", "review_budget"):
+        raw = s.classifier()
+        del raw[key]
+        rejects(raw, key)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/etc/lex.yaml", "../lex.yaml", "a/../../lex.yaml", "C:/lex.yaml", "a\\b.yaml", "x.txt"],
+)
+def test_lexicon_paths_stay_inside_the_pack(path: str) -> None:
+    rejects(s.classifier(lexicons=[path]), "lexicon path")
+
+
+def test_hybrid_triggers_must_be_distinct_signals() -> None:
+    rejects(s.hybrid(triggers=["event.debt_disclosed"]), "signal.<name>")
+    rejects(s.hybrid(triggers=["signal.a", "signal.a"]), "duplicate triggers")
+    rejects(s.hybrid(triggers=[]), "triggers")
+    rejects(s.hybrid(response="signal.hardship_cue"), "also a trigger")

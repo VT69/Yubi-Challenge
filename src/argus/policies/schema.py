@@ -1,0 +1,273 @@
+"""Policy-as-code schema (ARCHITECTURE §4.1, DEC-18).
+
+A policy entry is a union tagged by `kind`. Structural entries are also tagged by `check`, and
+temporal entries by `pattern`. So every entry validates against exactly one model, and its fields
+are typed instead of sitting in a free-form dict. Every model is frozen and rejects unknown keys,
+so a typo in the YAML is an error, not a setting that is silently ignored.
+"""
+
+from typing import Annotated, ClassVar, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, model_validator
+
+from argus.domain.enums import Severity, Tier
+from argus.policies.fields import (
+    ClockTime,
+    EventRef,
+    Fraction,
+    FreeParams,
+    LexiconPath,
+    SemVer,
+    SnakeName,
+    TurnCount,
+)
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class _PolicyBase(_Strict):
+    """Fields every policy has. `tier` is the tier whose finding decides the policy."""
+
+    tier: ClassVar[Tier]
+
+    id: Annotated[StrictStr, Field(pattern=r"^[A-Z][A-Z0-9]*-[0-9]{2,}$")]
+    name: SnakeName
+    version: SemVer
+    severity: Severity
+    description: Annotated[StrictStr, Field(min_length=1)]
+
+    @property
+    def ref(self) -> str:
+        """`policy_id@version`, the form every finding records."""
+        return f"{self.id}@{self.version}"
+
+
+# ------------------------------------------------------------------ structural (Tier 0)
+
+
+class CallingWindowParams(_Strict):
+    """INV-01. Same-day windows only: start must be strictly before end (DEC-18)."""
+
+    start: ClockTime
+    end: ClockTime
+    tz_source: Literal["customer"] = "customer"
+
+    @model_validator(mode="after")
+    def _start_before_end(self) -> Self:
+        if self.start >= self.end:
+            raise ValueError(
+                f"calling window start {self.start:%H:%M} must be before end {self.end:%H:%M}; "
+                "windows that cross midnight are rejected (DEC-18)"
+            )
+        return self
+
+
+class FrequencyCapParams(_Strict):
+    """INV-02. Caps per borrower per customer-local day and week."""
+
+    max_per_day: TurnCount
+    max_per_week: TurnCount
+
+    @model_validator(mode="after")
+    def _day_within_week(self) -> Self:
+        if self.max_per_day > self.max_per_week:
+            raise ValueError(f"max_per_day {self.max_per_day} > max_per_week {self.max_per_week}")
+        return self
+
+
+class ConsentParams(_Strict):
+    """INV-03 takes no parameters; the consent snapshot carries everything."""
+
+
+class AmountMatchParams(_Strict):
+    """INV-07. Allowed absolute difference between a stated and the recorded amount."""
+
+    tolerance_paise: Annotated[StrictInt, Field(ge=0)] = 0
+
+
+class _StructuralBase(_PolicyBase):
+    tier: ClassVar[Tier] = Tier.STRUCTURAL
+    kind: Literal["structural"]
+
+
+class CallingWindowPolicy(_StructuralBase):
+    check: Literal["calling_window"]
+    params: CallingWindowParams
+
+
+class FrequencyCapPolicy(_StructuralBase):
+    check: Literal["frequency_cap"]
+    params: FrequencyCapParams
+
+
+class ConsentPolicy(_StructuralBase):
+    check: Literal["consent"]
+    params: ConsentParams = ConsentParams()
+
+
+class AmountMatchPolicy(_StructuralBase):
+    check: Literal["amount_match"]
+    params: AmountMatchParams = AmountMatchParams()
+
+
+# ------------------------------------------------------------------ temporal (Tier 0)
+
+
+class _TemporalBase(_PolicyBase):
+    tier: ClassVar[Tier] = Tier.STRUCTURAL
+    kind: Literal["temporal"]
+    scope: Literal["call"] = "call"
+    params: FreeParams = Field(default_factory=dict)
+
+
+class AbsencePolicy(_TemporalBase):
+    """`event` never happens."""
+
+    pattern: Literal["absence"]
+    event: EventRef
+
+
+class PrecedencePolicy(_TemporalBase):
+    """`effect` only after `cause`."""
+
+    pattern: Literal["precedence"]
+    cause: EventRef
+    effect: EventRef
+
+    @model_validator(mode="after")
+    def _distinct(self) -> Self:
+        if self.cause == self.effect:
+            raise ValueError(f"cause and effect are both {self.cause!r}")
+        return self
+
+
+class ResponsePolicy(_TemporalBase):
+    """After `trigger`, `response` within `within_turns` turns."""
+
+    pattern: Literal["response"]
+    trigger: EventRef
+    response: EventRef
+    within_turns: TurnCount
+
+    @model_validator(mode="after")
+    def _distinct(self) -> Self:
+        if self.trigger == self.response:
+            raise ValueError(f"trigger and response are both {self.trigger!r}")
+        return self
+
+
+class BoundedExistencePolicy(_TemporalBase):
+    """`event` happens within the first `within_turns` turns and/or `within_ms` milliseconds."""
+
+    pattern: Literal["bounded_existence"]
+    event: EventRef
+    within_turns: TurnCount | None = None
+    within_ms: TurnCount | None = None
+
+    @model_validator(mode="after")
+    def _has_bound(self) -> Self:
+        if self.within_turns is None and self.within_ms is None:
+            raise ValueError("bounded_existence needs within_turns, within_ms or both")
+        return self
+
+
+# ------------------------------------------------------------------ lexical, classifier, hybrid
+
+
+class LexicalPolicy(_PolicyBase):
+    """Tier 1 only. Lexicon files become required when T09 lands."""
+
+    tier: ClassVar[Tier] = Tier.LEXICAL
+    kind: Literal["lexical"]
+    lexicons: tuple[LexiconPath, ...] = ()
+    params: FreeParams = Field(default_factory=dict)
+
+
+class ClassifierPolicy(_PolicyBase):
+    """A semantic policy scored by a calibrated Tier 2 head (ARCHITECTURE §4.4).
+
+    `alpha` is the target miss rate for the conformal lower threshold; `review_budget` is the
+    largest share of calls this head may send to NEEDS_REVIEW. Thresholds are learned from these
+    in training, so every scored policy has a threshold spec (DEC-10).
+    """
+
+    tier: ClassVar[Tier] = Tier.CLASSIFIER
+    kind: Literal["classifier"]
+    head: SnakeName
+    alpha: Fraction
+    review_budget: Fraction
+    lexicons: tuple[LexiconPath, ...] = ()
+    llm_judge: StrictBool = False
+    params: FreeParams = Field(default_factory=dict)
+
+
+class HybridPolicy(_PolicyBase):
+    """A semantic trigger with a deterministic obligation (ARCHITECTURE §2, INV-08).
+
+    Any of `triggers` (semantic signals) obliges `response` within `within_turns` turns. The
+    obligation is checked in Tier 0, so `tier` is STRUCTURAL.
+    """
+
+    tier: ClassVar[Tier] = Tier.STRUCTURAL
+    kind: Literal["hybrid"]
+    triggers: Annotated[tuple[EventRef, ...], Field(min_length=1)]
+    response: EventRef
+    within_turns: TurnCount
+    trigger_lexicons: tuple[LexiconPath, ...] = ()
+    params: FreeParams = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _triggers_are_signals(self) -> Self:
+        if len(set(self.triggers)) != len(self.triggers):
+            raise ValueError(f"duplicate triggers in {list(self.triggers)}")
+        if not all(trigger.startswith("signal.") for trigger in self.triggers):
+            raise ValueError("hybrid triggers are semantic, so each must be a signal.<name>")
+        if self.response in self.triggers:
+            raise ValueError(f"response {self.response!r} is also a trigger")
+        return self
+
+
+# ------------------------------------------------------------------ unions and the pack
+
+StructuralPolicy = Annotated[
+    CallingWindowPolicy | FrequencyCapPolicy | ConsentPolicy | AmountMatchPolicy,
+    Field(discriminator="check"),
+]
+TemporalPolicy = Annotated[
+    AbsencePolicy | PrecedencePolicy | ResponsePolicy | BoundedExistencePolicy,
+    Field(discriminator="pattern"),
+]
+# Validation type: tagged by kind, then by check or pattern.
+PolicyEntry = Annotated[
+    StructuralPolicy | TemporalPolicy | LexicalPolicy | ClassifierPolicy | HybridPolicy,
+    Field(discriminator="kind"),
+]
+# Static type of any validated entry.
+type Policy = (
+    CallingWindowPolicy
+    | FrequencyCapPolicy
+    | ConsentPolicy
+    | AmountMatchPolicy
+    | AbsencePolicy
+    | PrecedencePolicy
+    | ResponsePolicy
+    | BoundedExistencePolicy
+    | LexicalPolicy
+    | ClassifierPolicy
+    | HybridPolicy
+)
+
+
+class PackHeader(_Strict):
+    """Pack identity: `pack` names the policy set, `version` versions the set as a whole."""
+
+    pack: SnakeName
+    version: SemVer
+
+
+class PolicyPack(PackHeader):
+    """A whole pack. Used for hashing, with policies sorted by id."""
+
+    policies: tuple[PolicyEntry, ...]
