@@ -1,0 +1,47 @@
+# syntax=docker/dockerfile:1
+
+# Base image pinned by digest for reproducible builds. Update with: make pin-base
+ARG PYTHON_IMAGE=python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+# Must match the uv version that produced uv.lock.
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.11.32
+
+FROM ${UV_IMAGE} AS uv
+
+# ---------------------------------------------------------------- builder
+FROM ${PYTHON_IMAGE} AS builder
+
+COPY --from=uv /uv /uvx /bin/
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_PROJECT_ENVIRONMENT=/app/.venv
+
+WORKDIR /app
+
+# Dependencies first, so source edits don't invalidate this layer.
+COPY pyproject.toml uv.lock .python-version ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+COPY src ./src
+RUN uv sync --frozen --no-dev --no-editable
+
+# ---------------------------------------------------------------- runtime
+FROM ${PYTHON_IMAGE} AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONHASHSEED=0 \
+    PATH="/app/.venv/bin:${PATH}"
+
+RUN groupadd --system --gid 10001 argus \
+    && useradd --system --uid 10001 --gid argus --no-create-home --shell /usr/sbin/nologin argus
+
+WORKDIR /app
+COPY --from=builder /app/.venv /app/.venv
+RUN mkdir -p /app/out && chown argus:argus /app/out
+
+USER argus
+
+ENTRYPOINT ["argus"]
+CMD ["run", "--out", "/app/out"]
