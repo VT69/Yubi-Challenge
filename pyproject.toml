@@ -58,7 +58,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF", "N", "S"]
 extend-immutable-calls = ["pathlib.Path"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["argus"]
+known-first-party = ["argus", "tests"]
 
 # ---------------------------------------------------------------- mypy
 [tool.mypy]
@@ -76,6 +76,8 @@ warn_required_dynamic_aliases = true
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Lets tests import shared helpers as `tests.strategies`.
+pythonpath = ["."]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
 timeout = 120
 markers = [

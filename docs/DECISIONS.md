@@ -1,0 +1,135 @@
+# Decisions log
+
+Design decisions that refine or override `docs/ARCHITECTURE.md`. Where a task prompt conflicts
+with this file, this file wins. Each entry records the decision, why, and where it is enforced.
+
+> DEC-01 and DEC-04 to DEC-07 were referenced before this file existed, but their text was never
+> written down here. They are reserved; fill them in rather than reusing the numbers.
+
+| ID | Status | Summary |
+| --- | --- | --- |
+| DEC-01 | reserved | *(text not recorded)* |
+| DEC-02 | accepted | Port protocols live in `argus/domain/ports.py` |
+| DEC-03 | accepted | `customer_tz` optional; `AgentEvent.seq`; events ordered by `(turn_idx, seq)` |
+| DEC-04 – DEC-07 | reserved | *(text not recorded)* |
+| DEC-08 | accepted | S2–S5 decision-level property tests live in `tests/invariants/` under §7 file names |
+| DEC-09 | accepted | Finding kinds: `signal` never moves the verdict |
+| DEC-10 | accepted | A scored finding for a policy with no thresholds → NEEDS_REVIEW |
+| DEC-11 | accepted | Tier 0 violations must carry confidence 1.0 |
+| DEC-12 | accepted | Verdict and Severity are string enums ordered by rank, not alphabetically |
+| DEC-13 | accepted | Severity weights CRITICAL 1.0 / HIGH 0.6 / MEDIUM 0.3; uncertainty = 1 − \|2p − 1\| |
+| DEC-14 | accepted | All datetimes must be timezone-aware and are normalized to UTC on validation |
+| DEC-15 | accepted | Canonical JSON = Pydantic JSON mode + sorted keys, compact, UTF-8, no NaN |
+| DEC-16 | accepted | Snapshot and event field shapes chosen in T02 |
+| DEC-17 | accepted | `tests` is importable as a package (`pythonpath = ["."]`, isort first-party) |
+
+---
+
+## DEC-02 — Ports live in `domain/ports.py`
+
+**Decision.** `typing.Protocol` ports go in `src/argus/domain/ports.py`. This overrides CLAUDE.md §4
+("ports are defined in the package that consumes them").
+**T02 scope.** The module is created empty (docstring only). Each port is added by the task that
+first needs it, so no interface is frozen before something uses it.
+
+## DEC-03 — Optional timezone and ordered events
+
+**Decision.**
+- `CallRecord.customer_tz: str | None`. `None` means unknown, and INV-01 must then fail closed to
+  the strictest window (ARCHITECTURE §7, "missing timezone"). A non-null value must be a valid
+  IANA zone (`zoneinfo.ZoneInfo` accepts it).
+- `AgentEvent.seq: int >= 0` orders events inside a turn.
+- `CallRecord.events` must be **strictly** increasing by `(turn_idx, seq)`, so there are no
+  duplicate keys and the order is total. This is what lets INV-05 tell "verified then disclosed"
+  from "disclosed then verified" inside the same turn.
+
+**Enforced in** `CallRecord._turns_and_events_consistent`; tested in `tests/unit/test_domain_models.py`.
+
+## DEC-08 — Invariant tests written directly into `tests/invariants/`
+
+**Decision.** The decision-level property tests for S2, S3, S4 and S5 go straight into the
+ARCHITECTURE §7 files: `test_fail_closed.py`, `test_monotonicity.py`, `test_tier_precedence.py`,
+`test_determinism.py`. Each file's docstring says that the engine-level version will be added there
+later, so each invariant has one home.
+
+## DEC-09 — Meaning of finding kinds
+
+**Decision.** `FindingKind` is one of three values:
+- `violation`: Tier 0 is final; Tiers 1–3 are scored against the policy's thresholds.
+- `signal`: supporting evidence only (for example a Tier 1 lexical hit fed into Tier 2). It
+  **never moves the verdict** and is ignored by `review_priority`.
+- `error`: a detector failed or timed out. It forces at least NEEDS_REVIEW, and never VIOLATION on its own.
+
+**Why.** Tier 1 is "high-recall candidate spans" (§4.3). If raw lexical hits could raise the
+verdict, recall would be bought with a flood of false positives. They must go through the
+calibrated tier.
+
+## DEC-10 — Missing thresholds fail closed
+
+**Decision.** If a scored (Tier 1–3) violation names a policy with no entry in
+`thresholds_by_policy`, `decide()` maps it to NEEDS_REVIEW. It does not raise.
+**Why.** `decide()` is pure and sits on the hot path. A config gap must not crash the pipeline,
+and it must not PASS silently either (fail closed, §4.6 rule 2). The policy registry (T03) should
+still reject a pack in which a scored policy has no thresholds, so this is a backstop.
+
+## DEC-11 — Tier 0 violations are certain
+
+**Decision.** `Finding` validation rejects `tier == 0 and kind == violation` with
+`confidence != 1.0`.
+**Why.** §5 says confidence is 1.0 for Tier 0. Enforcing it in the model means a buggy rule can't
+emit a "maybe" for a hard invariant, and Tier 0 violations add zero to review priority.
+
+## DEC-12 — Ordered string enums
+
+**Decision.** `Verdict` and `Severity` are `StrEnum`s, ranked by definition order
+(PASS < NEEDS_REVIEW < VIOLATION; MEDIUM < HIGH < CRITICAL). `<`, `<=`, `>` and `>=` compare by
+rank. Comparing with anything that is not the same enum raises `TypeError`.
+**Why.** The values stay readable in JSON and SQL. Because `str` already defines `<` alphabetically,
+returning `NotImplemented` would let Python fall back to string order (`"NEEDS_REVIEW" < "PASS"`).
+Raising stops that silent mis-ordering.
+
+## DEC-13 — Review priority
+
+**Decision.** `review_priority(findings) = max(severity.weight × uncertainty)` over non-signal
+findings, 0.0 if there are none. Weights: CRITICAL 1.0, HIGH 0.6, MEDIUM 0.3.
+`uncertainty = 1 − |2p − 1|` (1 at p = 0.5, 0 at p ∈ {0, 1}), and errors count as uncertainty 1.0.
+**Why.** This is the simplest symmetric uncertainty measure that is easy to defend. Only the order
+of the weights matters for queue ranking, and the values are placeholders until policy YAML (T03)
+can carry them.
+
+## DEC-14 — Datetimes
+
+**Decision.** `started_at` and both snapshot `as_of` fields use Pydantic `AwareDatetime` (naive
+values are rejected) and are converted to UTC by a validator.
+**Why.** The same instant written with different offsets is the same input, so it must produce the
+same `input_hash` (S5).
+
+## DEC-15 — Canonical JSON
+
+**Decision.** `canonical_json(model)` = `model.model_dump(mode="json")` →
+`json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)` → UTF-8
+bytes. `input_hash(record)` = sha256 hex of that. A golden-hash unit test pins the format.
+**Why.** This is the CLAUDE.md §5 canonical form. `allow_nan=False` keeps the output strict JSON.
+Changing the format changes every idempotency key, so it requires a `schema_version` bump.
+
+## DEC-16 — Field shapes chosen in T02
+
+ARCHITECTURE §5 leaves these open. Chosen:
+- `ConsentSnapshot`: `consent_revoked`, `on_dnc_list`, `as_of`.
+- `AccountSnapshot`: `lender_name` (for INV-04 lender naming), `outstanding_paise`,
+  `emi_due_paise`, optional `settlement_min_paise` / `settlement_max_paise` (set together, min ≤
+  max), `as_of`. All amounts are non-negative integer paise.
+- `AgentEvent.kind` is an `EventKind` enum limited to the five kinds named in §5.
+  `payload: dict[str, JsonValue]`, so every payload is canonical-JSON serializable.
+- `EvidenceSpan` offsets are half-open `[char_start, char_end)`, and `len(quote)` must equal
+  `char_end − char_start`. S7 (quote exists verbatim in the transcript) needs the record, so it is
+  checked later, not in this model.
+- `Finding.evidence` is optional (window, consent and error findings have nothing to quote), and
+  `Finding.message` is a short free-text field.
+- All models: `frozen=True, extra="forbid"`.
+
+## DEC-17 — Test helper imports
+
+**Decision.** `pyproject.toml` sets pytest `pythonpath = ["."]` and adds `tests` to ruff isort
+`known-first-party`, so tests write `from tests.strategies import ...`.
+**Why.** This is explicit and doesn't depend on pytest's rootdir/conftest `sys.path` side effects.
