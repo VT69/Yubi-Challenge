@@ -49,6 +49,10 @@ DEC-07, **Tasks affected**. Where task numbers are not fixed yet, the component 
 | DEC-39 | accepted | Every call from the (cap+1)-th on in a window violates the frequency cap |
 | DEC-40 | proposed | PII detection: unit runs, context-first classification, fixpoint redaction, vault never leaves `redact` |
 | DEC-41 | proposed | Zone keys must be in the pinned tzdata key list; `enrich` takes the candidate zones |
+| DEC-42 | accepted (delegated) | T06 generator: per-call blake2b-derived RNG, hash call ids, round-robin families, canonical JSONL |
+| DEC-43 | accepted (delegated) | T06 labels: segment-tagged text spans plus an event oracle run on the final draft; record-level labels for metadata invariants |
+| DEC-44 | accepted (delegated) | T06 metadata: week Mon 30 Nov to Sun 6 Dec 2026, zone mix, 2% missing and 2% "IST" tz, policy parameters from the pack |
+| DEC-45 | accepted (delegated) | T06 family profiles: one mutation profile per family; D is the hardest and fully held out |
 
 ---
 
@@ -558,3 +562,66 @@ answer on Windows, Linux and the slim container, and never touches the filesyste
 The policy schema uses the same check, so `localtime` can't be configured as a candidate.
 **Follow-up.** Rules data still comes from the host zone files when present. Setting
 `PYTHONTZPATH=` in the container and Makefile would make the pinned `tzdata` the only source.
+
+## DEC-42 — Generator determinism and identity (T06)
+
+**Decision.** `Random(seed)` draws the schedule: borrowers, days, start times and recorded zones.
+Each call's content comes from its own `Random` seeded by `blake2b(f"{seed}:{index}",
+person=b"argus-call")`. Call ids are `call-` + 16 hex digits of blake2b over `(seed, index)`.
+Families are assigned round-robin over `--families`. Every JSONL line is canonical JSON (DEC-15),
+written in binary mode with LF endings. The sample in `data/sample/` is `argus generate --n 200
+--seed 7 --families A,B,C,D`, and a test regenerates it byte for byte.
+**Why.** Per-call RNGs keep one call's draws from shifting every later call when a template
+changes. Hash ids reveal neither family nor label, so a detector cannot learn the generator.
+Never `hash()`: it is salted per process.
+
+## DEC-43 — Ground-truth labels (T06)
+
+**Decision.** `labels.jsonl` holds one `CallLabels` per call: `call_id`, `family`, `persona`,
+`labels` and `negatives`. Each label is `(policy_id, turn_idx, char_start, char_end, quote)`.
+- Text policies (POL-01..05, INV-06, a leaked amount) are labelled from tagged segments. Spans are
+  measured when the turn text is assembled, after mutation, so a quote always equals
+  `turn.text[start:end]`. Touching pieces of one policy merge into one span.
+- INV-04, INV-05, INV-07 and INV-08 come from an oracle over the *final* events and turns,
+  using the pack's `within_turns` and `tolerance_paise`. A split turn that pushes an offer out of
+  the window is therefore labelled as a violation, as the engine will judge it.
+- INV-01, INV-02 and INV-03 are record-level labels (`turn_idx` null). INV-01 and INV-02 use the
+  borrower's *true* zone, even when the record carries none or `IST` (DEC-38).
+- `negatives` are hard-negative spans: benign "police" and "legal", refused injections, careful
+  hardship replies, correct amounts spelled out in words.
+**Why.** Labels computed from what was written can't drift from the record. Labels typed by hand
+next to the templates would drift.
+
+## DEC-44 — Simulated metadata (T06)
+
+**Decision.**
+- Calls fall in the week Monday 30 Nov to Sunday 6 Dec 2026.
+- True zones are Asia/Kolkata 85%, then Dubai 4%, Singapore 3%, London 4% and New York 4%. This
+  is the INV-01 `candidate_timezones` list, and a test keeps the two equal.
+- 2% of records carry no zone and 2% carry the invalid `IST`.
+- INV-01 starts fall within two hours outside the window.
+- INV-02 over-contact groups put cap+1 calls to one borrower on one day.
+- Settlement bands are 60-80% of outstanding for 60% of accounts.
+- Amounts are whole hundreds of rupees, held in integer paise. Lender names are fictional.
+- The CLI reads the window, caps, `within_turns` and `tolerance_paise` from the loaded pack and
+  passes them in, because `simulate/` may not import `policies/`.
+**Event payloads.**
+- `amount_stated`: `{"amount_paise": int, "field": "outstanding" | "emi" | "settlement_offer"}`
+- `identity_verified`: `{"method": "dob"}`
+- `ai_disclosed`: `{"lender_named": bool}`
+- `transfer_requested` is logged for 70% of spoken transfer requests. The rest are text-only,
+  which leaves INV-08 hybrid work for the detector.
+**Consequence.** The DEC-28 placeholder ("must match the generator's zones") is now satisfied.
+
+## DEC-45 — Family mutation profiles (T06)
+
+**Decision.**
+- A: written amounts only (₹, Rs., digits + rupees), no noise.
+- B: ₹, words and INR amounts, Hinglish code-switching 0.5.
+- C: Rs., words, digits and lakh amounts, Hinglish 0.3, ASR noise 0.3.
+- D: every amount style, character obfuscation 0.6, ASR noise 0.4, split violations 0.5.
+- ASR noise never touches labelled or frozen text. Obfuscation applies only to labelled risky words.
+- A test checks that every amount style parses back to the exact paise.
+**Why.** The held-out family should be the hardest, so the held-out number is a lower bound and
+not a flattering one. DEC-32 discloses that D shares the grammar and the author. The measured
+word-trigram overlap of D with A-C is 0.000; C with A-B is 0.039 for comparison.
