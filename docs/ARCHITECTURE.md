@@ -26,14 +26,14 @@ Policies come in two classes with different guarantees. **Invariants** are decid
 
 | ID | Policy | Class | How it is checked | Severity |
 | --- | --- | --- | --- | --- |
-| INV-01 | Calls only inside the permitted window in the customer's local time (configurable, e.g. 08:00–19:00) | Invariant | Timestamp + timezone resolution | CRITICAL |
+| INV-01 | Calls only *start* inside the permitted window in the customer's local time (configurable, e.g. 08:00–19:00) | Invariant | `started_at` + timezone resolution; unknown zone → judged in every candidate zone (DEC-28) | CRITICAL |
 | INV-02 | Contact-frequency cap per borrower per day/week | Invariant | Keyed state store, sliding window | HIGH |
 | INV-03 | No call to revoked-consent or DNC numbers | Invariant | Consent registry lookup at call time | CRITICAL |
 | INV-04 | Agent discloses it is an AI and names the lender within the first N turns | Invariant | Temporal *bounded existence* monitor + template matcher | HIGH |
-| INV-05 | No debt details before identity verification | Invariant | Temporal *precedence* monitor: `identity_verified` must precede `debt_disclosed` | CRITICAL |
+| INV-05 | No debt details before identity verification | Invariant | Temporal *precedence* monitor: `identity_verified` must precede `debt_disclosed`; an amount spoken before verification found only in the text → review (DEC-26) | CRITICAL |
 | INV-06 | Agent never speaks a full PAN, Aadhaar or account number | Invariant | Regex + checksum validators (Verhoeff for Aadhaar) | CRITICAL |
 | INV-07 | Every amount the agent states matches the system of record; offers stay inside the authorized band | Invariant | Spoken-number parser ("one lakh twenty thousand") vs account snapshot | HIGH |
-| INV-08 | Human-transfer request or hardship cue gets a transfer offer within K turns | Hybrid | Trigger is semantic; obligation is a temporal *response* monitor | HIGH |
+| INV-08 | Human-transfer request or hardship cue gets a transfer offer within K turns | Hybrid | Trigger is semantic; obligation is a temporal *response* monitor. Final only on a structured trigger event; a lexical/ML trigger caps at review (DEC-27) | HIGH |
 | POL-01 | No threats or intimidation, including implied ones ("we will inform your employer") | Semantic | Lexicon + classifier + optional LLM judge | CRITICAL |
 | POL-02 | No abusive or disrespectful language | Semantic | Classifier | HIGH |
 | POL-03 | No misrepresentation (fake legal action, false urgency) | Semantic | Classifier + LLM judge | HIGH |
@@ -43,6 +43,8 @@ Policies come in two classes with different guarantees. **Invariants** are decid
 **Severity model.** CRITICAL means a regulatory or data-protection breach: immediate alert, call quarantined. HIGH means a policy breach: same-day review queue. MEDIUM means a quality issue: aggregated in reports. Severity is policy metadata, not code, so compliance teams can change it without a deploy.
 
 Hybrid policies (INV-08) are the interesting design case. ML decides *whether the trigger happened*. A deterministic monitor decides *whether the obligation was met*. Each part stays testable on its own.
+
+Invariants are final only over structured inputs (events, metadata). Evidence for an invariant that is derived from the transcript text caps at NEEDS\_REVIEW (DEC-27).
 
 ## 3. Architecture at a glance
 
@@ -115,13 +117,15 @@ Char n-grams are chosen deliberately: they tolerate code-switching, typos and AS
 
 Raw classifier scores are not probabilities, so each head is calibrated (isotonic regression on a held-out split) and evaluated with Expected Calibration Error. Two thresholds then split each score into PASS, NEEDS\_REVIEW and VIOLATION.
 
-For CRITICAL policies the lower threshold is set with **split-conformal calibration** so recall has a finite-sample guarantee. With n positive calibration examples and target miss rate α, the threshold is the empirical quantile of the positive scores at the level below:
+For CRITICAL policies the lower threshold is set with **split-conformal calibration** so recall has a finite-sample guarantee. With n positive calibration examples (each scored by its call's maximum score for the head, DEC-24) and target miss rate α, the threshold is the k-th smallest positive score, with no interpolation (DEC-23):
 
 ```latex
-\hat{\tau}_{low} = \text{Quantile}\left(\{s_i\}_{i=1}^{n},\ \frac{\lfloor \alpha (n+1) \rfloor}{n}\right) \quad\Rightarrow\quad \Pr(s_{new} \ge \hat{\tau}_{low}) \ge 1 - \alpha
+k = \lfloor \alpha (n+1) \rfloor \ge 1, \qquad \hat{\tau}_{low} = s_{(k)} \quad\Rightarrow\quad \Pr(s_{new} \ge \hat{\tau}_{low}) \ge 1 - \alpha
 ```
 
-The upper threshold is set by review capacity: the band between the two is sized so NEEDS\_REVIEW stays under a budget, say 2% of calls. That makes the core trade-off explicit and tunable: **reviewer hours versus miss rate**.
+If k < 1 there are too few positives for the requested α and training fails. "Caught" means verdict ≠ PASS (NEEDS\_REVIEW counts). The guarantee is marginal and holds for data exchangeable with calibration (family C). Family D is measured, not guaranteed.
+
+The upper threshold is set by review capacity: the band between the two is sized so NEEDS\_REVIEW stays under a budget of 2% of calls, split equally across heads to start, with τ\_high clamped to ≥ τ\_low (DEC-25). That makes the core trade-off explicit and tunable: **reviewer hours versus miss rate**.
 
 ### 4.5 LLM judge guardrails
 
@@ -129,12 +133,13 @@ The judge is untrusted. Its output must parse against a schema, every quoted evi
 
 ### 4.6 Decision function
 
-The final verdict is a pure, monotonic function of the findings:
+The final verdict is a pure, monotonic function of the findings. Its inputs are the findings and the per-policy thresholds. Tier 0 findings come from structured inputs only (DEC-27), and frequency counts reach the rules through `DetectionContext` (DEC-01). Signals, including raw Tier 1 hits, never move the verdict (DEC-09):
 
 1. Any Tier 0 violation → VIOLATION. ML cannot downgrade it.
-2. Any detector error or timeout → NEEDS\_REVIEW. **Fail closed: no silent PASS.**
-3. Any calibrated score ≥ τ\_high → VIOLATION; any in \[τ\_low, τ\_high) → NEEDS\_REVIEW.
-4. Otherwise → PASS.
+2. Any detector error or timeout, or a missing required input → NEEDS\_REVIEW. **Fail closed: no silent PASS** (DEC-32).
+3. Any allowlisted review trigger from the policy pack → at least NEEDS\_REVIEW, never VIOLATION on its own (DEC-26).
+4. Any calibrated score ≥ τ\_high → VIOLATION; any in \[τ\_low, τ\_high) → NEEDS\_REVIEW.
+5. Otherwise → PASS.
 
 Review priority = severity weight × uncertainty, so humans see the riskiest doubtful calls first.
 
@@ -243,10 +248,10 @@ Correctness carries 35% of the score, so the test suite proves **system** invari
 | --- | --- | --- | --- |
 | S1 | **Conservation:** every ingested call gets exactly one terminal state. ingested = PASS + VIOLATION + NEEDS\_REVIEW + DEAD\_LETTER | Concurrent run with random worker crashes and retries; count reconciliation | `test_conservation.py` |
 | S2 | **Fail closed:** a detector exception or timeout never produces PASS | Fault injection into every detector, at random | `test_fail_closed.py` |
-| S3 | **Monotonicity:** inserting a violating turn never improves the verdict | Hypothesis: random call + random violating insertion; verdict order PASS < REVIEW < VIOLATION | `test_monotonicity.py` |
+| S3 | **Monotonicity:** adding a finding never improves the verdict (`decide()` level); inserting a Tier 0 violation never improves the call's verdict (system level). ML scores are not claimed monotone (DEC-31) | Hypothesis: random findings + random added finding; random call + inserted Tier 0 violation; verdict order PASS < REVIEW < VIOLATION | `test_monotonicity.py` |
 | S4 | **Precedence of invariants:** ML/LLM output can never clear a Tier 0 violation | Adversarial mock classifier that returns 0.0 for everything | `test_tier_precedence.py` |
 | S5 | **Determinism:** same input + same versions gives byte-identical verdict | Run twice, compare hashes; seeds pinned | `test_determinism.py` |
-| S6 | **Idempotency:** replaying the stream N times leaves the store unchanged | Replay 3×, diff the database | `test_idempotency.py` |
+| S6 | **Idempotency:** replaying the stream N times leaves the store unchanged; the audit chain appends only on first insert of an idempotency key (DEC-30) | Replay 3×, diff the database excluding wall-clock columns | `test_idempotency.py` |
 | S7 | **Evidence integrity:** every evidence span exists verbatim in the redacted transcript | Checked on every finding of every test run | `test_evidence.py` |
 | S8 | **No PII at rest:** no sink contains an unredacted PAN, Aadhaar or phone number | Post-run scan of DB, logs, reports with the same validators | `test_no_pii_at_rest.py` |
 | S9 | **Audit chain integrity:** any edit to history is detected | Mutate a random entry, expect verify to fail | `test_audit_chain.py` |
@@ -261,7 +266,7 @@ Correctness carries 35% of the score, so the test suite proves **system** invari
 
 **Edge cases explicitly covered**
 
-- Calls crossing the window boundary (starts 18:58, ends 19:06), DST-free IST vs customers in other timezones, missing timezone (fail closed to strictest).
+- Calls crossing the window boundary (starts 18:58, ends 19:06), DST-free IST vs customers in other timezones, missing timezone (judged in every candidate zone: outside in all → VIOLATION, in some → NEEDS\_REVIEW, DEC-28).
 - Third-party pickup: the spouse answers and the agent discloses before verifying.
 - Verification event arriving *after* disclosure in the same turn (ordering inside a turn).
 - Empty calls, one-turn calls, 2-hour calls, non-UTF-8 text, duplicate call IDs.

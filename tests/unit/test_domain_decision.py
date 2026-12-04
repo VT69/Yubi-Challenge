@@ -3,6 +3,7 @@
 Branch map of argus.domain.decision (for the coverage claim in the T02 report):
   B1 kind == signal                 -> test_signal_never_moves_the_verdict
   B2 kind == error                  -> test_error_finding_needs_review
+  B2b kind == review                -> test_review_finding_is_exactly_needs_review
   B3 tier 0 violation               -> test_tier0_violation_is_final
   B4 no thresholds for the policy   -> test_unknown_policy_threshold_fails_closed_to_review
   B5 score >= tau_high              -> test_score_bands (0.8, 0.95, 1.0)
@@ -52,6 +53,23 @@ def test_signal_never_moves_the_verdict() -> None:
 def test_error_finding_needs_review(tier: Tier) -> None:
     error = make(kind=FindingKind.ERROR, tier=tier, confidence=0.0)
     assert decide([error], BANDS) is Verdict.NEEDS_REVIEW
+
+
+@pytest.mark.parametrize("tier", list(Tier))
+@pytest.mark.parametrize("confidence", [0.0, 0.5, 1.0])
+def test_review_finding_is_exactly_needs_review(tier: Tier, confidence: float) -> None:
+    """DEC-26/27: a review finding forces NEEDS_REVIEW, never VIOLATION, whatever its tier, its
+    confidence or the policy's band (here a 1.0 score would cross tau_high if it were scored)."""
+    review = make(kind=FindingKind.REVIEW, tier=tier, confidence=confidence)
+    assert finding_verdict(review, BANDS) is Verdict.NEEDS_REVIEW
+    assert decide([review, review], BANDS) is Verdict.NEEDS_REVIEW
+
+
+def test_review_finding_does_not_downgrade_a_violation() -> None:
+    tier0 = make(tier=Tier.STRUCTURAL, confidence=1.0, policy_id="INV-05")
+    review = make(kind=FindingKind.REVIEW, tier=Tier.STRUCTURAL, policy_id="INV-05")
+    assert decide([review, tier0], {}) is Verdict.VIOLATION
+    assert decide([tier0, review], {}) is Verdict.VIOLATION
 
 
 def test_tier0_violation_is_final() -> None:
@@ -108,8 +126,9 @@ def test_uncertainty_peaks_at_one_half(confidence: float, expected: float) -> No
     assert uncertainty(make(confidence=confidence)) == pytest.approx(expected)
 
 
-def test_error_is_maximally_uncertain() -> None:
-    assert uncertainty(make(kind=FindingKind.ERROR, confidence=0.0)) == 1.0
+@pytest.mark.parametrize("kind", [FindingKind.ERROR, FindingKind.REVIEW])
+def test_error_and_review_are_maximally_uncertain(kind: FindingKind) -> None:
+    assert uncertainty(make(kind=kind, confidence=0.0)) == 1.0
 
 
 def test_review_priority_empty_and_signals_only_is_zero() -> None:

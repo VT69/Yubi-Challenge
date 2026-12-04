@@ -184,9 +184,14 @@ def test_record_accepts_valid_or_missing_tz(tz: str | None) -> None:
 
 
 @pytest.mark.parametrize("tz", ["Mars/Olympus_Mons", "IST+5:30", "", "../etc/passwd", "/abs"])
-def test_record_rejects_invalid_tz(tz: str) -> None:
-    with pytest.raises(ValidationError, match="IANA"):
-        CallRecord.model_validate(record(customer_tz=tz))
+def test_record_keeps_invalid_tz_for_inv01_to_judge(tz: str) -> None:
+    """DEC-28: a bad zone is kept as received, so INV-01 sends the call to review, not ingest."""
+    assert CallRecord.model_validate(record(customer_tz=tz)).customer_tz == tz
+
+
+def test_record_still_requires_tz_to_be_a_string() -> None:
+    with pytest.raises(ValidationError, match="customer_tz"):
+        CallRecord.model_validate(record(customer_tz=530))
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,16 @@ so a typo in the YAML is an error, not a setting that is silently ignored.
 
 from typing import Annotated, ClassVar, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
 from argus.domain.enums import Severity, Tier
 from argus.policies.fields import (
@@ -16,10 +25,13 @@ from argus.policies.fields import (
     EventRef,
     Fraction,
     FreeParams,
+    IanaZone,
     LexiconPath,
     SemVer,
+    SignalRef,
     SnakeName,
     TurnCount,
+    unique,
 )
 
 
@@ -37,6 +49,11 @@ class _PolicyBase(_Strict):
     version: SemVer
     severity: Severity
     description: Annotated[StrictStr, Field(min_length=1)]
+    # DEC-26: the explicit allowlist of text-derived signals that may, on their own, raise a call
+    # to NEEDS_REVIEW for this policy. Any other lexical hit is a feature or evidence only (DEC-09).
+    review_triggers: tuple[SignalRef, ...] = ()
+
+    _unique_triggers = field_validator("review_triggers")(unique)
 
     @property
     def ref(self) -> str:
@@ -48,11 +65,21 @@ class _PolicyBase(_Strict):
 
 
 class CallingWindowParams(_Strict):
-    """INV-01. Same-day windows only: start must be strictly before end (DEC-18)."""
+    """INV-01. Same-day windows only: start must be strictly before end (DEC-18).
+
+    Only `started_at` is judged. With `enforce_end`, a call still running after `end` adds a
+    MEDIUM signal, never a violation. When the customer's zone is unknown, the call is judged in
+    every zone of `candidate_timezones`: outside in all of them is a violation, outside in some
+    is NEEDS_REVIEW with reason tz_unknown (DEC-28).
+    """
 
     start: ClockTime
     end: ClockTime
     tz_source: Literal["customer"] = "customer"
+    enforce_end: StrictBool = False
+    candidate_timezones: Annotated[tuple[IanaZone, ...], Field(min_length=1)] = ("Asia/Kolkata",)
+
+    _unique_zones = field_validator("candidate_timezones")(unique)
 
     @model_validator(mode="after")
     def _start_before_end(self) -> Self:
@@ -123,10 +150,21 @@ class _TemporalBase(_PolicyBase):
 
 
 class AbsencePolicy(_TemporalBase):
-    """`event` never happens."""
+    """`event` never happens.
+
+    `final_on_text` is the DEC-27 exemption: the signal comes from a deterministic format +
+    checksum validator, so a hit is a final violation even though it is found in the text.
+    """
 
     pattern: Literal["absence"]
     event: EventRef
+    final_on_text: StrictBool = False
+
+    @model_validator(mode="after")
+    def _exemption_is_for_signals(self) -> Self:
+        if self.final_on_text and not self.event.startswith("signal."):
+            raise ValueError("final_on_text applies to a signal.<name>; events are always final")
+        return self
 
 
 class PrecedencePolicy(_TemporalBase):
@@ -159,12 +197,18 @@ class ResponsePolicy(_TemporalBase):
 
 
 class BoundedExistencePolicy(_TemporalBase):
-    """`event` happens within the first `within_turns` turns and/or `within_ms` milliseconds."""
+    """`event` happens within the first `within_turns` turns and/or `within_ms` milliseconds.
+
+    `text_fallback` (DEC-27): a text signal in the bound also satisfies the policy, but missing
+    both the event and the signal caps at NEEDS_REVIEW, because a missed text match does not prove
+    the thing was not said. Only the structured event in the wrong place is a final violation.
+    """
 
     pattern: Literal["bounded_existence"]
     event: EventRef
     within_turns: TurnCount | None = None
     within_ms: TurnCount | None = None
+    text_fallback: SignalRef | None = None
 
     @model_validator(mode="after")
     def _has_bound(self) -> Self:
@@ -204,10 +248,11 @@ class ClassifierPolicy(_PolicyBase):
 
 
 class HybridPolicy(_PolicyBase):
-    """A semantic trigger with a deterministic obligation (ARCHITECTURE §2, INV-08).
+    """A trigger with a deterministic obligation (ARCHITECTURE §2, INV-08).
 
-    Any of `triggers` (semantic signals) obliges `response` within `within_turns` turns. The
-    obligation is checked in Tier 0, so `tier` is STRUCTURAL.
+    Any of `triggers` obliges `response` within `within_turns` turns. The obligation is checked
+    in Tier 0, so `tier` is STRUCTURAL. A structured `event.*` trigger gives a final verdict; a
+    `signal.*` trigger (lexical or ML) caps at NEEDS_REVIEW (DEC-27).
     """
 
     tier: ClassVar[Tier] = Tier.STRUCTURAL
@@ -222,8 +267,6 @@ class HybridPolicy(_PolicyBase):
     def _triggers_are_signals(self) -> Self:
         if len(set(self.triggers)) != len(self.triggers):
             raise ValueError(f"duplicate triggers in {list(self.triggers)}")
-        if not all(trigger.startswith("signal.") for trigger in self.triggers):
-            raise ValueError("hybrid triggers are semantic, so each must be a signal.<name>")
         if self.response in self.triggers:
             raise ValueError(f"response {self.response!r} is also a trigger")
         return self

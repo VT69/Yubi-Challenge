@@ -7,7 +7,6 @@ records for the same instant written with different offsets are equal and hash t
 
 from datetime import UTC, datetime
 from typing import Literal, Self
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     AwareDatetime,
@@ -100,7 +99,9 @@ class CallRecord(_Frozen):
     borrower_id: str = Field(min_length=1)
     agent_version: str = Field(min_length=1)
     started_at: AwareDatetime
-    # None means unknown; INV-01 then fails closed to the strictest window (DEC-03).
+    # Stored as received, valid or not. INV-01 treats None and a string that is not an IANA zone
+    # the same way: it judges the call in every candidate zone (DEC-28). Bad data reaches review
+    # instead of being dropped at ingest.
     customer_tz: str | None = None
     consent: ConsentSnapshot
     account: AccountSnapshot
@@ -108,17 +109,6 @@ class CallRecord(_Frozen):
     events: tuple[AgentEvent, ...] = ()
 
     _utc = field_validator("started_at")(_to_utc)
-
-    @field_validator("customer_tz")
-    @classmethod
-    def _valid_iana_zone(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        try:
-            ZoneInfo(value)
-        except (ZoneInfoNotFoundError, ValueError) as exc:
-            raise ValueError(f"customer_tz {value!r} is not a valid IANA zone") from exc
-        return value
 
     @model_validator(mode="after")
     def _turns_and_events_consistent(self) -> Self:

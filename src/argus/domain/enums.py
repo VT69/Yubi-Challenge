@@ -86,11 +86,14 @@ class FindingKind(StrEnum):
     violation: the policy was (probably) breached; scored unless Tier 0.
     signal: supporting evidence only (e.g. a lexical hit fed to Tier 2); never moves the verdict.
     error: the detector failed or timed out; the call fails closed to review.
+    review: forces exactly NEEDS_REVIEW, never VIOLATION: an allowlisted review trigger (DEC-26)
+        or text-derived evidence for an invariant (DEC-27).
     """
 
     VIOLATION = "violation"
     SIGNAL = "signal"
     ERROR = "error"
+    REVIEW = "review"
 
 
 class EventKind(StrEnum):
@@ -101,3 +104,5 @@ class EventKind(StrEnum):
     AMOUNT_STATED = "amount_stated"
     PAYMENT_LINK_SENT = "payment_link_sent"
     TRANSFER_OFFERED = "transfer_offered"
+    AI_DISCLOSED = "ai_disclosed"  # INV-04 is final only over this event (DEC-27)
+    TRANSFER_REQUESTED = "transfer_requested"  # structured INV-08 trigger (DEC-27)

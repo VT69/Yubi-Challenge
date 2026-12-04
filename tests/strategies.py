@@ -20,7 +20,8 @@ from argus.domain.models import (
 )
 
 IST = timezone(timedelta(hours=5, minutes=30))
-CUSTOMER_TZS = [None, "Asia/Kolkata", "UTC", "Asia/Dubai", "America/New_York"]
+# "Mars/Olympus_Mons" is not an IANA zone: records keep it and INV-01 treats it as unknown (DEC-28).
+CUSTOMER_TZS = [None, "Asia/Kolkata", "UTC", "Asia/Dubai", "America/New_York", "Mars/Olympus_Mons"]
 # POL-99 has no thresholds in thresholds_maps(), to exercise the "unknown band" path.
 POLICY_IDS = ["INV-01", "INV-05", "POL-01", "POL-02", "POL-03", "POL-99"]
 SCORED_POLICY_IDS = ["POL-01", "POL-02", "POL-03"]

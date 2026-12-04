@@ -18,6 +18,10 @@ def finding_verdict(finding: Finding, thresholds_by_policy: Mapping[str, Thresho
     if finding.kind is FindingKind.ERROR:
         # Fail closed: a detector that crashed or timed out has not cleared the call (S2).
         return Verdict.NEEDS_REVIEW
+    if finding.kind is FindingKind.REVIEW:
+        # Text-derived doubt (DEC-26, DEC-27): enough to send to a human, never enough to convict.
+        # It is a floor like every other finding, so it cannot lower a VIOLATION found elsewhere.
+        return Verdict.NEEDS_REVIEW
     if finding.tier is Tier.STRUCTURAL:
         return Verdict.VIOLATION
     thresholds = thresholds_by_policy.get(finding.policy_id)
@@ -40,8 +44,8 @@ def decide(findings: Iterable[Finding], thresholds_by_policy: Mapping[str, Thres
 
 
 def uncertainty(finding: Finding) -> float:
-    """How unsure a finding is, in [0, 1]: 1 at p = 0.5 or on error, 0 at p = 0 or 1."""
-    if finding.kind is FindingKind.ERROR:
+    """How unsure a finding is, in [0, 1]: 1 at p = 0.5, on error or for review; 0 at p = 0 or 1."""
+    if finding.kind in {FindingKind.ERROR, FindingKind.REVIEW}:
         return 1.0
     return 1.0 - abs(2.0 * finding.confidence - 1.0)
 

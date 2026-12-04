@@ -7,6 +7,7 @@ import re
 from datetime import time
 from pathlib import PurePosixPath
 from typing import Annotated
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import AfterValidator, BeforeValidator, Field, JsonValue, StrictInt, StrictStr
 
@@ -52,6 +53,28 @@ def _check_lexicon_path(value: str) -> str:
     return value
 
 
+def _check_signal_ref(value: str) -> str:
+    """A review trigger is derived from text, so it is always a `signal.<name>` (DEC-26)."""
+    if not value.startswith("signal."):
+        raise ValueError(f"{value!r} must be a signal.<name>: review triggers are text-derived")
+    return value
+
+
+def _check_iana_zone(value: str) -> str:
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError(f"{value!r} is not a valid IANA time zone") from exc
+    return value
+
+
+def unique[T](values: tuple[T, ...]) -> tuple[T, ...]:
+    """Reject a tuple with repeated entries (a list in YAML that names something twice)."""
+    if len(set(values)) != len(values):
+        raise ValueError(f"duplicate entries in {list(values)}")
+    return values
+
+
 def _parse_clock_time(value: object) -> object:
     """Accept only a quoted 24-hour "HH:MM".
 
@@ -72,6 +95,8 @@ def _parse_clock_time(value: object) -> object:
 
 SemVer = Annotated[StrictStr, AfterValidator(_check_semver)]
 EventRef = Annotated[StrictStr, AfterValidator(_check_event_ref)]
+SignalRef = Annotated[EventRef, AfterValidator(_check_signal_ref)]
+IanaZone = Annotated[StrictStr, AfterValidator(_check_iana_zone)]
 LexiconPath = Annotated[StrictStr, AfterValidator(_check_lexicon_path)]
 ClockTime = Annotated[time, BeforeValidator(_parse_clock_time)]
 SnakeName = Annotated[StrictStr, Field(pattern=r"^[a-z][a-z0-9_]*$")]

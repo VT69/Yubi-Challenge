@@ -9,7 +9,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from argus.domain.decision import decide
-from argus.domain.enums import FindingKind, Tier
+from argus.domain.enums import FindingKind, Tier, Verdict
 from argus.domain.models import Finding, Thresholds
 from tests.strategies import findings, thresholds_maps
 
@@ -41,6 +41,23 @@ def test_adding_many_findings_never_lowers_the_verdict(
 ) -> None:
     """S3: monotone under supersets, not just single insertions."""
     assert decide(base + extras, bands) >= decide(base, bands)
+
+
+@given(
+    base=st.lists(findings(), max_size=8),
+    reviews=st.lists(findings(kind=FindingKind.REVIEW), min_size=1, max_size=4),
+    bands=thresholds_maps(),
+)
+def test_review_findings_are_monotone_and_never_downgrade(
+    base: list[Finding], reviews: list[Finding], bands: dict[str, Thresholds]
+) -> None:
+    """S3 for FindingKind.REVIEW (DEC-26/27): adding review findings gives exactly
+    max(decide(F), NEEDS_REVIEW). So a VIOLATION stays a VIOLATION, and a call can only rise to
+    review because of them, never to VIOLATION."""
+    before = decide(base, bands)
+    after = decide(base + reviews, bands)
+    assert after == max(before, Verdict.NEEDS_REVIEW)
+    assert decide(reviews, bands) is Verdict.NEEDS_REVIEW
 
 
 @given(

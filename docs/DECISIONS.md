@@ -3,15 +3,18 @@
 Design decisions that refine or override `docs/ARCHITECTURE.md`. Where a task prompt conflicts
 with this file, this file wins. Each entry records the decision, why, and where it is enforced.
 
-> DEC-01 and DEC-04 to DEC-07 were referenced before this file existed, but their text was never
-> written down here. They are reserved; fill them in rather than reusing the numbers.
+Entries use **Decision**, **Why** and, from DEC-22 on and in the restored DEC-01 and DEC-04 to
+DEC-07, **Tasks affected**. Where task numbers are not fixed yet, the component is named instead.
 
 | ID | Status | Summary |
 | --- | --- | --- |
-| DEC-01 | reserved | *(text not recorded)* |
+| DEC-01 | accepted | Engine passes frequency counts in `DetectionContext`; `policies/` never imports `state/` |
 | DEC-02 | accepted | Port protocols live in `argus/domain/ports.py` |
 | DEC-03 | accepted | `customer_tz` optional; `AgentEvent.seq`; events ordered by `(turn_idx, seq)` |
-| DEC-04 – DEC-07 | reserved | *(text not recorded)* |
+| DEC-04 | accepted | Sink ports + in-memory adapters in T12; SQLite adapters in T13 |
+| DEC-05 | accepted | T14: shared Wilson-interval helper, in-run latency, invariant status from JUnit XML |
+| DEC-06 | accepted | T17 (in-call guard) moves to Sunday after T16, only if ahead |
+| DEC-07 | accepted | T14 fixes the Dockerfile COPY list and makes `run` the real default command |
 | DEC-08 | accepted | S2–S5 decision-level property tests live in `tests/invariants/` under §7 file names |
 | DEC-09 | accepted | Finding kinds: `signal` never moves the verdict |
 | DEC-10 | accepted | A scored finding for a policy with no thresholds → NEEDS_REVIEW |
@@ -22,12 +25,41 @@ with this file, this file wins. Each entry records the decision, why, and where 
 | DEC-15 | accepted | Canonical JSON = Pydantic JSON mode + sorted keys, compact, UTF-8, no NaN |
 | DEC-16 | accepted | Snapshot and event field shapes chosen in T02 |
 | DEC-17 | accepted | `tests` is importable as a package (`pythonpath = ["."]`, isort first-party) |
-| DEC-18 | proposed | Policy schema: nested tags (`kind` → `check`/`pattern`); same-day calling windows only |
-| DEC-19 | proposed | Registry is id-sorted and immutable; `pack_hash` = sha256 of the canonical validated pack |
-| DEC-20 | proposed | Text normalization: two mapped views (normalized, matching), chunk-level NFKC + casefold |
-| DEC-21 | proposed | Amounts need a currency cue or a lakh/crore word; exact Fraction arithmetic |
+| DEC-18 | accepted | Policy schema: nested tags (`kind` → `check`/`pattern`); same-day calling windows only |
+| DEC-19 | accepted | Registry is id-sorted and immutable; `pack_hash` = sha256 of the canonical validated pack |
+| DEC-20 | accepted | Text normalization: two mapped views (normalized, matching), chunk-level NFKC + casefold |
+| DEC-21 | accepted | Amounts need a currency cue or a lakh/crore word; exact Fraction arithmetic |
+| DEC-22 | accepted | Disjoint seed ranges for train / calibration / held-out / sample data |
+| DEC-23 | accepted | Conformal `tau_low` = k-th smallest calibration positive, k = ⌊α(n+1)⌋, no interpolation |
+| DEC-24 | accepted | Calibration and thresholds use each call's max score per head |
+| DEC-25 | accepted | Review budget 2% of calls, split equally across heads; `tau_high` ≥ `tau_low` |
+| DEC-26 | accepted | Tier 1 hits are features/evidence; only an allowlist of review triggers may force review |
+| DEC-27 | accepted | Invariants are final over structured inputs; text-derived invariant evidence caps at review |
+| DEC-28 | accepted | INV-01 judges `started_at`; unknown zone → judged in candidate zones |
+| DEC-29 | accepted | Frequency caps count in `(started_at, call_id)` order |
+| DEC-30 | accepted | Audit chain appends only on first insert of an idempotency key |
+| DEC-31 | accepted | Scope of S3: `decide()` for any finding, system level for Tier 0 insertions |
+| DEC-32 | accepted | Missing required input → policy-scoped error finding → NEEDS_REVIEW |
+| DEC-33 | accepted | mypy: targeted `ignore_missing_imports` + thin typed wrappers, no blanket ignores |
+| DEC-34 | accepted | INV-06 PII found by format + checksum validators is final (the DEC-27 exemption list) |
+| DEC-35 | accepted | `EventKind.AI_DISCLOSED`; INV-04 final only over it; template = fallback, miss → review |
+| DEC-36 | accepted | `EventKind.TRANSFER_REQUESTED`; INV-08 triggers may be events (final) or signals (review) |
+| DEC-37 | accepted | `FindingKind.REVIEW` forces exactly NEEDS_REVIEW; monotone, never downgrades |
+| DEC-38 | accepted | `customer_tz` accepts any string; invalid = missing for INV-01 |
+| DEC-39 | accepted | Every call from the (cap+1)-th on in a window violates the frequency cap |
 
 ---
+
+## DEC-01 — Frequency counts reach rules through `DetectionContext`
+
+**Decision.** The partition owner in the engine reads the borrower's frequency counts from the
+`FrequencyStore` and passes them in `DetectionContext` as `prior_contacts_day` and
+`prior_contacts_week`. Rules stay pure functions of (call, context, policy). `policies/` never
+imports `state/`.
+**Why.** INV-02 is the only rule that needs cross-call state. Reading it once, in the single writer
+for that borrower's partition (D1), keeps every rule pure, deterministic and testable without a
+store, and keeps the dependency arrow `engine → state`, never `policies → state`.
+**Tasks affected.** Tier 0 rules (INV-02), the engine's partition workers, the `state/` adapters.
 
 ## DEC-02 — Ports live in `domain/ports.py`
 
@@ -48,6 +80,44 @@ first needs it, so no interface is frozen before something uses it.
   from "disclosed then verified" inside the same turn.
 
 **Enforced in** `CallRecord._turns_and_events_consistent`; tested in `tests/unit/test_domain_models.py`.
+**Note.** DEC-28 replaces the "strictest window" handling of a missing `customer_tz` with
+candidate-zone evaluation, and DEC-38 drops the "must be a valid IANA zone" check: the field
+now keeps any string, and INV-01 treats an invalid zone like a missing one.
+
+## DEC-04 — Sink ports first, SQLite second
+
+**Decision.** T12 defines the sink ports (verdicts, findings, dead letter) with in-memory adapters.
+T13 adds the SQLite adapters behind the same ports.
+**Why.** The engine and the S1/S6 tests can be built against the ports while storage is still
+moving. The in-memory adapters remain the fast test doubles, and SQLite (D4) becomes a swap at the
+edge, which is the ports-and-adapters claim made in ARCHITECTURE §3.
+**Tasks affected.** T12, T13; the engine; S1 and S6 tests.
+
+## DEC-05 — Report statistics and invariant status
+
+**Decision.** T14 adds a shared stats helper (Wilson intervals) and shows latency measured during
+the audit run itself. Invariant status in the report comes from a pytest JUnit XML file if one is
+present, otherwise it reads "not run". T16 reuses the helper and the same sources.
+**Why.** One helper means the report, the benchmark and S10 all compute intervals the same way.
+In-run latency and a test-result file mean every number shown is measured, never a hard-coded
+claim, and "not run" is honest when the tests weren't executed.
+**Tasks affected.** T14, T16, S10.
+
+## DEC-06 — In-call guard is optional
+
+**Decision.** T17 (in-call guard) moves to Sunday after T16, and is done only if we are ahead.
+**Why.** Every mandate (one-command run, pinned build, invariant tests) is met without it. The
+in-call reuse argument (ARCHITECTURE §4.2) can be made from the incremental monitors alone, so it
+must not take time from the required parts before the freeze.
+**Tasks affected.** T16, T17.
+
+## DEC-07 — Container runs the real pipeline
+
+**Decision.** T14 updates the Dockerfile COPY list to include `policies/`, `models/` and
+`data/sample/`, and makes `run` the real default command. T14's acceptance criteria include this.
+**Why.** Mandate 1 is a one-command end-to-end run. An image that lacks the policy pack, model
+or sample data fails at runtime even though it builds, so this belongs in the acceptance criteria.
+**Tasks affected.** T14; the Docker end-to-end test.
 
 ## DEC-08 — Invariant tests written directly into `tests/invariants/`
 
@@ -67,6 +137,7 @@ later, so each invariant has one home.
 **Why.** Tier 1 is "high-recall candidate spans" (§4.3). If raw lexical hits could raise the
 verdict, recall would be bought with a flood of false positives. They must go through the
 calibrated tier.
+**Note.** DEC-37 adds a fourth kind, `review`.
 
 ## DEC-10 — Missing thresholds fail closed
 
@@ -100,6 +171,7 @@ findings, 0.0 if there are none. Weights: CRITICAL 1.0, HIGH 0.6, MEDIUM 0.3.
 **Why.** This is the simplest symmetric uncertainty measure that is easy to defend. Only the order
 of the weights matters for queue ranking, and the values are placeholders until policy YAML (T03)
 can carry them.
+**Note.** `review` findings (DEC-37) also count as uncertainty 1.0.
 
 ## DEC-14 — Datetimes
 
@@ -157,6 +229,7 @@ ARCHITECTURE §5 leaves these open. Chosen:
 (swapped start/end) that would invert the rule, so failing loudly at load time is the fail-closed
 choice, and INV-01 then needs no wrap-around branch. If a real overnight window is ever needed, it
 is an explicit schema change.
+**Note.** DEC-36 lifts "hybrid triggers must be signals": a trigger may be an `event.*` too.
 
 ## DEC-19 — Registry and pack hash (T03)
 
@@ -217,3 +290,226 @@ count would create false violations, while lakh/crore are unambiguous money word
 Text-parsed amounts are only a review signal anyway (T08); `amount_stated` events are the exact
 Tier 0 path.
 
+
+## DEC-22 — Disjoint seed ranges
+
+**Decision.** Generator seeds come from fixed, disjoint ranges: train 1000–1999, calibration
+2000–2999, held-out evaluation 3000–3999, sample data seed 7. A test asserts the ranges never
+overlap.
+**Why.** Calibration and the recall guarantee are only valid on data the model never saw. Fixed
+ranges make that a checked fact rather than a convention, and keep every run reproducible.
+**Tasks affected.** Simulator, Tier 2 training and calibration, benchmarks, S10.
+
+## DEC-23 — Conformal lower threshold
+
+**Decision.** `tau_low` is the k-th smallest calibration positive score, with
+`k = floor(alpha * (n + 1))` and no interpolation. If `k < 1` (too few positives for the requested
+alpha), training raises an error. "Caught" means verdict ≠ PASS, so NEEDS_REVIEW counts. The
+guarantee is marginal and holds on family C (exchangeable with calibration). Family D is
+measured, not guaranteed. The docs must say so.
+**Why.** With exchangeable scores, P(s_new < s_(k)) ≤ k/(n+1) ≤ alpha, which is the finite-sample
+recall bound. Interpolation would break that bound, and silently using k = 0 would claim a
+guarantee that doesn't exist. Family D is a distribution shift, so claiming the bound there would
+be false.
+**Tasks affected.** Tier 2 calibration, the report, README/SUBMISSION, S10.
+
+## DEC-24 — Calibrate on the call-level score
+
+**Decision.** Calibration and threshold setting use each call's maximum score per head, the
+same quantity `decide()` consumes.
+**Why.** `decide()` takes the maximum over findings, so a call is flagged when its highest window
+score crosses a threshold. Calibrating per window while deciding per call would make the conformal
+bound and the review budget refer to different quantities.
+**Tasks affected.** Tier 2 training and calibration, the engine's Tier 2 findings.
+
+## DEC-25 — Review budget
+
+**Decision.** The review budget is 2% of calls in total, split equally across classifier heads to
+start (5 heads × 0.004 in `lending_v1.yaml`). `tau_high` is set from the head's budget and clamped
+to ≥ `tau_low`. The report shows the measured per-call review rate on families C and D.
+**Why.** The budget makes the reviewer-hours trade-off explicit (ARCHITECTURE §4.4). Clamping keeps
+`Thresholds` valid when the conformal bound already uses more than the head's budget. Per-head
+budgets can overlap on the same call, and review triggers (DEC-26) and errors (DEC-32) add to the
+total, so the measured per-call rate is the honest number.
+**Enforced in** `ClassifierPolicy.review_budget`; the equal split is tested in
+`tests/unit/test_policy_pack_lending.py`.
+**Tasks affected.** T03 (pack values), Tier 2 thresholds, the report.
+
+## DEC-26 — Lexical hits and review triggers
+
+**Decision.** Tier 1 hits are features and evidence only, consistent with DEC-09 (signals never
+move the verdict). Only an explicit allowlist of review triggers kept in the policy pack may raise a
+call to NEEDS_REVIEW on its own:
+- INV-07: text-parsed amount mismatch (`signal.text_amount_mismatch`)
+- POL-04: leak match (`signal.leak_match`)
+- INV-05: balance or amount spoken before verification, detected in the text
+  (`signal.debt_spoken_before_verification`)
+
+A review trigger can never force VIOLATION.
+**Why.** Raw lexical hits are high recall and low precision. Letting them move verdicts would flood
+the queue. These three are cases where a text match is already strong evidence of a CRITICAL or
+HIGH breach that a structured event might have missed.
+**Enforced in** `_PolicyBase.review_triggers` (signals only, no duplicates); the shipped allowlist
+is tested in `tests/unit/test_policy_pack_lending.py`.
+**Resolved by DEC-37.** A trigger fires as a `review` finding, which forces exactly NEEDS_REVIEW.
+**Tasks affected.** T03, T08, T09, engine, `decide()`.
+
+## DEC-27 — What makes an invariant final
+
+**Decision.** Invariants are final over structured inputs (events, metadata). Text-derived evidence
+for an invariant caps at NEEDS_REVIEW. INV-08: a structured trigger event gives a final verdict; a
+lexical or ML trigger caps at NEEDS_REVIEW.
+**Why.** "100% precision, final, never overruled" is only defensible when the input is exact.
+Text goes through ASR, normalization and pattern matching, so treating it as final would let a
+parser bug create a CRITICAL violation with no human in the loop.
+**Exemption list (DEC-34).** Text-derived evidence that is still final:
+- INV-06: PII found by the format + checksum validators (`final_on_text: true` in the pack).
+
+No other invariant is exempt. INV-04 is final only over `event.ai_disclosed` (DEC-35), and INV-08
+only over `event.transfer_requested` (DEC-36). Text-derived evidence produces a `review` finding
+(DEC-37).
+**Tasks affected.** Tier 0 rules, `decide()`, the INV-08 hybrid schema, the README.
+
+## DEC-28 — Calling window semantics
+
+**Decision.** INV-01 judges `started_at` only. Overrunning the window end is an optional MEDIUM
+signal (`enforce_end: false` by default). If the timezone is missing or invalid, the call is
+evaluated against `candidate_timezones` from the YAML (default Asia/Kolkata plus the non-IST zones
+the generator uses). Outside the window in all candidates → VIOLATION. Outside in some →
+NEEDS_REVIEW with reason `tz_unknown`.
+**Why.** Regulators define the window by when contact is initiated. A call that starts at 18:58
+complied when it was placed. With an unknown zone, flagging a call as a violation when it was
+compliant in a plausible zone would be a false CRITICAL finding, and ignoring the doubt would
+be a silent PASS. Splitting all/some gives a final verdict only when it holds in every zone.
+**Supersedes** DEC-03's "fail closed to the strictest window" for a missing `customer_tz`.
+**Resolved by DEC-38.** An invalid zone is kept on the record and judged like a missing one.
+**Enforced in** `CallingWindowParams` (`enforce_end`, `candidate_timezones`: non-empty, valid IANA,
+no duplicates); tested in `tests/unit/test_policies_schema.py`.
+**Tasks affected.** T03, INV-01 rule, timezone resolution, simulator (zone set).
+
+## DEC-29 — Frequency-cap ordering
+
+**Decision.** Frequency caps count in `(started_at, call_id)` order, not arrival order. Partitions
+sort each batch by `started_at`. Only the (cap+1)-th call in a window violates. A late-arriving
+earlier call does not re-judge past verdicts; this is a documented limitation.
+**Clarified by DEC-39:** every call from the (cap+1)-th on violates, not only that one.
+**Why.** Arrival order depends on scheduling and retries, so counting by it would break
+determinism (S5). Sorting inside a batch fixes the order for everything that arrives together.
+Re-judging old verdicts would rewrite history that the audit chain has already sealed.
+**Tasks affected.** INV-02 rule, partition workers, the `state/` adapters, README limitations.
+
+## DEC-30 — Audit chain and idempotency
+
+**Decision.** The audit chain appends only when an idempotency key is first inserted. S6 compares
+tables excluding wall-clock columns.
+**Why.** A replay must leave the store unchanged (S6). Appending on every upsert would grow the
+chain on replays. Wall-clock columns legitimately differ between runs and carry no verdict
+content.
+**Tasks affected.** Audit log, SQLite repositories, S6 and S9 tests.
+
+## DEC-31 — Scope of the monotonicity proof (S3)
+
+**Decision.** S3 is proven at the `decide()` level for any added finding, and at the system level
+for inserted Tier 0 violations. ML scores are not claimed to be monotone.
+**Why.** Adding a turn changes TF-IDF features and can lower a classifier score. That is true of
+the model, not a bug, so the claim is limited to what can actually be proven.
+**Tasks affected.** `tests/invariants/test_monotonicity.py`, engine-level invariant tests, README.
+
+## DEC-32 — Missing required input
+
+**Decision.** If a policy's required input is missing (for example, no agent events), the result
+is an error finding scoped to that policy, which gives NEEDS_REVIEW. The README documents this. The
+docs also disclose that family D shares the grammar and author with families A–C.
+**Why.** Fail closed (S2). A rule that can't run has not cleared the call. Disclosing that family
+D comes from the same grammar and author keeps the out-of-sample claim honest.
+**Open.** "Required input" must be defined per policy (an empty event list is a legitimate PASS
+for an absence rule).
+**Tasks affected.** Tier 0 rules, engine, README, SUBMISSION.
+
+## DEC-33 — Typing third-party libraries
+
+**Decision.** mypy uses targeted `ignore_missing_imports` overrides for `sklearn`, `joblib` and
+`ahocorasick`, plus thin typed wrappers around what we call. No blanket ignores.
+**Why.** These libraries ship no usable stubs. Overrides scoped to them keep `mypy --strict`
+meaningful for our own code, and the wrappers confine `Any` to one small module each.
+**Tasks affected.** Tier 1 and Tier 2 detectors, `pyproject.toml`.
+
+## DEC-34 — INV-06 is the DEC-27 exemption
+
+**Decision.** PII that the format + checksum validators find in an agent turn (PAN format,
+Verhoeff-valid Aadhaar, Luhn-valid card) is a final Tier 0 violation of INV-06, even though it is
+found in the text. This is the only entry in DEC-27's exemption list. In the pack it is
+`final_on_text: true` on INV-06; the schema allows that flag only on an absence policy over a
+`signal.*`.
+**Why.** These validators are deterministic: the same text always gives the same answer. The
+checksum alone is weak (a random 12-digit string passes Verhoeff 1 time in 10), but combined with
+the format rules and the fact that agents rarely speak long identifier-shaped digit strings, a hit
+is strong evidence. A full PAN or Aadhaar spoken on a recorded line is a breach whether or not a
+person reviews it, so it must alert at once (CRITICAL). The precision claim must be measured on
+the adversarial set, not asserted.
+Recording the exemption in the pack makes it visible to compliance and part of `pack_hash`.
+**Enforced in** `AbsencePolicy.final_on_text`; the pack test checks that INV-06 is the only one.
+**Tasks affected.** T03, PII validators, INV-06 rule, README.
+
+## DEC-35 — INV-04 is final only over `event.ai_disclosed`
+
+**Decision.** Add `EventKind.AI_DISCLOSED`. INV-04 is a bounded-existence policy over that event,
+with `text_fallback: signal.ai_disclosure` (the template matcher):
+- the event, or a template match, within the bound → satisfied (PASS);
+- the event only after the bound, and no template match within it → VIOLATION (final);
+- no event at all and no template match → NEEDS_REVIEW (`review` finding).
+
+**Why.** A template miss doesn't prove the disclosure was not made (paraphrase, ASR error), so
+text alone can never convict. A late event is structured proof of a late disclosure.
+**Interpretation to confirm.** "No event and no template match" is treated as review, not
+violation, because the event's absence might be a platform gap. If the platform guarantees that
+it always emits `ai_disclosed`, this case could become final.
+**Enforced in** `BoundedExistencePolicy.text_fallback` (a signal) and the shipped pack.
+**Tasks affected.** T02 enums, T03, INV-04 rule, simulator (must emit the event).
+
+## DEC-36 — INV-08 structured trigger
+
+**Decision.** Add `EventKind.TRANSFER_REQUESTED`. INV-08's triggers are
+`event.transfer_requested`, `signal.human_transfer_requested` and `signal.hardship_cue`. A missed
+obligation after an event trigger is a final VIOLATION; after a signal-only trigger it is a
+`review` finding. Hybrid triggers may now be events or signals (this lifts the DEC-18 rule).
+**Why.** When the platform records the request, the trigger is as exact as the response, so the
+whole check is structured. Hardship has no platform event, so it stays semantic and capped.
+**Enforced in** `HybridPolicy` (triggers are distinct, known refs; the response is not a trigger).
+**Tasks affected.** T02 enums, T03, INV-08 rule, simulator.
+
+## DEC-37 — `FindingKind.REVIEW`
+
+**Decision.** A fourth finding kind, `review`, forces exactly NEEDS_REVIEW, whatever its tier,
+confidence or band. It is how review triggers (DEC-26) and text-derived invariant evidence
+(DEC-27) are expressed. It counts as uncertainty 1.0 in `review_priority`.
+**Why.** `decide()` is the maximum of per-finding floors. A `review` floor of NEEDS_REVIEW keeps
+that structure, so it is monotone (S3) by construction and cannot lower a VIOLATION found
+elsewhere (S4). The alternative, a `source` field on every finding, would add a second axis to
+every branch.
+**Proven by** `test_review_findings_are_monotone_and_never_downgrade` (decide(F + R) =
+max(decide(F), NEEDS_REVIEW) for any F and any non-empty set of review findings R), plus the
+existing S3/S4 properties, which draw every `FindingKind`. Removing the branch fails 10 tests.
+**Tasks affected.** T02 enums and `decide()`, rule and detector tasks, report.
+
+## DEC-38 — Invalid timezones reach review
+
+**Decision.** `CallRecord.customer_tz` accepts any string. INV-01 treats a value that
+`zoneinfo` can't load exactly like a missing one: it judges the call in the candidate zones
+(DEC-28). The resolver must catch `ZoneInfoNotFoundError` and `ValueError` (for example on
+`../etc/passwd`), and never raise.
+**Why.** A record with a garbled zone is still a call that happened. Dropping it at ingest would
+hide it from audit, while candidate-zone evaluation gives a final verdict when every plausible zone
+agrees and review otherwise. This keeps DEC-03's intent (unknown zone → fail closed) and drops its
+validation rule.
+**Tasks affected.** T02 model, timezone resolution, INV-01 rule.
+
+## DEC-39 — Frequency cap: who violates
+
+**Decision.** In each window, counted in `(started_at, call_id)` order (DEC-29), calls 1 to cap
+pass the cap check, and **every** call from the (cap+1)-th on violates. All calls placed count
+toward the total, including those that violated.
+**Why.** Each call over the cap is a separate unwanted contact. "Only the (cap+1)-th" would let
+the 5th, 6th and later calls pass, which is a silent PASS. Counting
+every placed call matches what the borrower experienced.
+**Tasks affected.** INV-02 rule, `state/` adapters, INV-02 tests.

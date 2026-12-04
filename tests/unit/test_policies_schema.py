@@ -156,6 +156,47 @@ def test_calling_window_rejects_unknown_tz_source() -> None:
     rejects(raw, "tz_source")
 
 
+def test_calling_window_defaults_judge_start_only_in_ist() -> None:
+    """DEC-28: end overrun is off by default; with no zones listed, IST is the only candidate."""
+    policy = validate(s.calling_window())
+    assert isinstance(policy, CallingWindowPolicy)
+    assert policy.params.enforce_end is False
+    assert policy.params.candidate_timezones == ("Asia/Kolkata",)
+
+
+def test_calling_window_accepts_end_flag_and_candidate_zones() -> None:
+    raw = s.calling_window()
+    raw["params"] |= {"enforce_end": True, "candidate_timezones": ["Asia/Kolkata", "Asia/Dubai"]}
+    policy = validate(raw)
+    assert isinstance(policy, CallingWindowPolicy)
+    assert policy.params.enforce_end is True
+    assert policy.params.candidate_timezones == ("Asia/Kolkata", "Asia/Dubai")
+
+
+@pytest.mark.parametrize(
+    ("zones", "fragment"),
+    [
+        (["Asia/Calcutta_Typo"], "not a valid IANA time zone"),
+        (["../etc/passwd"], "not a valid IANA time zone"),
+        ([""], "not a valid IANA time zone"),
+        ([], "candidate_timezones"),
+        (["Asia/Kolkata", "Asia/Kolkata"], "duplicate entries"),
+        ("Asia/Kolkata", "candidate_timezones"),  # a bare string is not a list of zones
+    ],
+)
+def test_calling_window_rejects_bad_candidate_zones(zones: object, fragment: str) -> None:
+    raw = s.calling_window()
+    raw["params"]["candidate_timezones"] = zones
+    rejects(raw, fragment)
+
+
+@pytest.mark.parametrize("flag", ["false", 0, 1, None])
+def test_enforce_end_must_be_a_real_boolean(flag: object) -> None:
+    raw = s.calling_window()
+    raw["params"]["enforce_end"] = flag
+    rejects(raw, "enforce_end")
+
+
 def test_calling_window_requires_params() -> None:
     raw = s.calling_window()
     del raw["params"]
@@ -213,6 +254,33 @@ def test_absence_and_response_patterns() -> None:
     rejects({**response, "response": "signal.hardship_cue"}, "both")
 
 
+def test_absence_final_on_text_is_only_for_signals() -> None:
+    """DEC-27 exemption: only a text signal can be marked final; events are final anyway."""
+    raw = {**s.precedence(), "pattern": "absence", "event": "signal.agent_pii"}
+    del raw["cause"], raw["effect"]
+    policy = validate(raw)
+    assert isinstance(policy, AbsencePolicy)
+    assert policy.final_on_text is False
+    exempt = validate({**raw, "final_on_text": True})
+    assert isinstance(exempt, AbsencePolicy)
+    assert exempt.final_on_text is True
+    rejects({**raw, "event": "event.debt_disclosed", "final_on_text": True}, "final_on_text")
+    rejects({**raw, "final_on_text": "yes"}, "final_on_text")
+
+
+def test_bounded_existence_text_fallback_must_be_a_signal() -> None:
+    raw = {**s.precedence(), "pattern": "bounded_existence", "event": "event.ai_disclosed"}
+    del raw["cause"], raw["effect"]
+    raw["within_turns"] = 3
+    policy = validate({**raw, "text_fallback": "signal.ai_disclosure"})
+    assert isinstance(policy, BoundedExistencePolicy)
+    assert policy.text_fallback == "signal.ai_disclosure"
+    without = validate(raw)
+    assert isinstance(without, BoundedExistencePolicy)
+    assert without.text_fallback is None
+    rejects({**raw, "text_fallback": "event.ai_disclosed"}, "must be a signal.<name>")
+
+
 def test_bounded_existence_needs_a_bound() -> None:
     raw = {**s.precedence(), "pattern": "bounded_existence", "event": "signal.ai_disclosure"}
     del raw["cause"], raw["effect"]
@@ -247,8 +315,42 @@ def test_lexicon_paths_stay_inside_the_pack(path: str) -> None:
     rejects(s.classifier(lexicons=[path]), "lexicon path")
 
 
-def test_hybrid_triggers_must_be_distinct_signals() -> None:
-    rejects(s.hybrid(triggers=["event.debt_disclosed"]), "signal.<name>")
+def test_hybrid_triggers_may_be_events_or_signals() -> None:
+    """DEC-27: an event trigger gives a final verdict, a signal trigger caps at review."""
+    triggers = ["event.transfer_requested", "signal.hardship_cue"]
+    policy = validate(s.hybrid(triggers=triggers))
+    assert isinstance(policy, HybridPolicy)
+    assert policy.triggers == tuple(triggers)
+
+
+def test_hybrid_triggers_must_be_distinct_known_refs() -> None:
+    rejects(s.hybrid(triggers=["event.transfer_requestd"]), "unknown platform event")
     rejects(s.hybrid(triggers=["signal.a", "signal.a"]), "duplicate triggers")
     rejects(s.hybrid(triggers=[]), "triggers")
     rejects(s.hybrid(response="signal.hardship_cue"), "also a trigger")
+
+
+# ------------------------------------------------------------------ review triggers (DEC-26)
+
+
+def test_review_triggers_default_to_none() -> None:
+    assert validate(s.precedence()).review_triggers == ()
+
+
+def test_review_triggers_on_any_kind() -> None:
+    triggers = ["signal.leak_match"]
+    for raw in (s.precedence(), s.classifier(), s.calling_window(), s.hybrid()):
+        assert validate({**raw, "review_triggers": triggers}).review_triggers == tuple(triggers)
+
+
+@pytest.mark.parametrize(
+    ("triggers", "fragment"),
+    [
+        (["event.debt_disclosed"], "must be a signal.<name>"),
+        (["leak_match"], "not an event reference"),
+        (["signal.Leak"], "not an event reference"),
+        (["signal.leak_match", "signal.leak_match"], "duplicate entries"),
+    ],
+)
+def test_review_triggers_must_be_distinct_signals(triggers: list[str], fragment: str) -> None:
+    rejects(s.precedence(review_triggers=triggers), fragment)
