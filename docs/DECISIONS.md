@@ -24,6 +24,8 @@ with this file, this file wins. Each entry records the decision, why, and where 
 | DEC-17 | accepted | `tests` is importable as a package (`pythonpath = ["."]`, isort first-party) |
 | DEC-18 | proposed | Policy schema: nested tags (`kind` → `check`/`pattern`); same-day calling windows only |
 | DEC-19 | proposed | Registry is id-sorted and immutable; `pack_hash` = sha256 of the canonical validated pack |
+| DEC-20 | proposed | Text normalization: two mapped views (normalized, matching), chunk-level NFKC + casefold |
+| DEC-21 | proposed | Amounts need a currency cue or a lakh/crore word; exact Fraction arithmetic |
 
 ---
 
@@ -165,4 +167,53 @@ every invalid entry with the file name and policy id.
 **Why.** The hash is independent of key order, policy order, comments, formatting and explicitly
 written defaults. It changes when any effective value changes. Hashing the validated model, not
 the raw text, ties the hash to what the engine actually runs.
+
+## DEC-20 — Text normalization and offset maps (T04)
+
+**Decision.** `normalize(text)` returns two views. Each character in a view records the original
+span `[start, end)` it came from.
+- `normalized`: NFKC → casefold → NFKC, applied per *chunk* (a base character plus its
+  following combining marks, category M*). Format (Cf) and control (Cc) characters are dropped,
+  lone surrogates become U+FFFD, and whitespace runs collapse to one space that maps to the whole
+  run. No leading or trailing space.
+- `matching`: `normalized`, then (1) runs of ≥ 3 single characters split by `- . * _` or spaces
+  are joined if the run contains a letter, and (2) a leetspeak map is applied only inside tokens
+  that contain a letter (so `p0lice` → `police`, while `5000` is unchanged). Lexicons match here.
+**Why.** Per-chunk normalization keeps every output character attributable to exactly one
+original span, so evidence quotes are exact (S7). The only gap from whole-string NFKC is Hangul
+conjoining jamo, which never compose across chunks; this doesn't matter for this domain. Leetspeak
+stays out of `normalized` so amounts and PII digits are never rewritten.
+**Round-trip guarantee** (property-tested): for any chunk-aligned span that doesn't start or end
+on a collapsed space, normalizing the original slice reproduces the span exactly. In the
+`matching` view the same holds for every chunk-aligned whole token (what a lexicon hit is), e.g.
+`police` maps back to `P - O - L - I - C - E`, whose matching view is `police` again.
+
+## DEC-21 — Amount parsing rule (T04)
+
+**Decision.**
+- A number phrase is an amount only with a **currency cue**: a prefix (`₹`, `rs`, `rs.`, `inr`,
+  `rupees`), a suffix (`rupees`, `rs`, `inr`, `/-`, `rupaye`, `rupaiye`, ...), or a **lakh/crore**
+  scale word inside the phrase. So `2026` is a year, `₹2026` is ₹2,026, `1.2 lakh` is ₹1,20,000,
+  and `twelve thousand` alone is not an amount. Accepted trade-off: `1.2 lakh people` parses as money.
+- Grammar: Indian scales (thousand < lakh < crore) must decrease, except that crore may multiply
+  everything before it (`two thousand crore`, `one lakh crore`). `hundred`/`sau` multiplies a group
+  under 100 (`fifteen hundred`). `and`, `-` and `,` may join number words.
+- The longest valid phrase wins. One exception: if a phrase is stopped by a hundred/scale word that
+  cannot join, it ends at its last scale word, so a repeated amount (`one lakh, one lakh`) is two
+  amounts and never ₹1,00,001.
+- Romanized Hindi words (`ek`, `do`, ..., `bees`, `dedh`, `dhai`) and the article `a` count only
+  when a hundred or scale word follows (`do hazaar`, `a lakh`), because `do`, `teen`, `saath` are
+  also ordinary words.
+- Arithmetic is exact (`int`/`Fraction`). A phrase that is not a whole number of paise is dropped,
+  not rounded. Digit strings longer than 15 digits are ignored.
+- Spans include the cue tokens and index the original string.
+- `to_indian_words(paise)` renders whole rupees below one crore crore and raises otherwise.
+**Not supported (documented limits):** `k`/`cr`/`million`, paise in words, Hindi compound numbers
+21–99 other than the listed tens, `sawa`/`saadhe`, Devanagari digits, and bare `hundred rupees`
+without a number. A comma or `and` may wrongly merge a following number word ("rupees 5 thousand,
+twenty days" → 5,020).
+**Why.** INV-07 compares stated amounts with the account snapshot. A false amount from a year or
+count would create false violations, while lakh/crore are unambiguous money words in this domain.
+Text-parsed amounts are only a review signal anyway (T08); `amount_stated` events are the exact
+Tier 0 path.
 

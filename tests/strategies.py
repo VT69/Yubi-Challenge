@@ -169,3 +169,17 @@ def thresholds(draw: st.DrawFn) -> Thresholds:
 def thresholds_maps() -> st.SearchStrategy[dict[str, Thresholds]]:
     """Thresholds for a random subset of the scored policies (POL-99 is never present)."""
     return st.dictionaries(st.sampled_from(SCORED_POLICY_IDS), thresholds())
+
+
+# ------------------------------------------------------------------ text normalization
+
+# Characters that stress normalization: case folding that changes length (ß, İ), compatibility
+# forms (ligature, full-width digits, circled digit), combining marks, odd whitespace,
+# zero-width and control characters, obfuscation separators and leetspeak digits.
+_MESSY_ALPHABET = (
+    "abcdeilopsAPOLICE0123457@$ -._*,"
+    "\xdf\u0130\ufb01\uff11\uff12\u2460\u0301\u0308\xa8"
+    "\xa0\t\n\u2003\u200b\xad\x00₹"
+)
+messy_texts = st.text(alphabet=_MESSY_ALPHABET, max_size=40)
+whole_rupees = st.integers(min_value=0, max_value=10**14 - 1)
