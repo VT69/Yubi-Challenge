@@ -1,117 +1,22 @@
-"""Pipeline guarantees with a fake cascade: S1 conservation under faults, per-borrower order,
-graceful drain."""
+"""Pipeline guarantees with a fake cascade: per-borrower order, contact counts, graceful drain.
+S1 conservation under faults lives in tests/invariants/test_conservation.py."""
 
 import asyncio
 import random
 from collections import Counter, defaultdict
-from pathlib import Path
 
 import pytest
 
-from argus.domain.canonical import input_hash
-from argus.domain.enums import Verdict
-from argus.domain.models import CallMeta, CallRecord, CallVerdict, ContactCounts, IngestItem
-from argus.engine.pipeline import PipelineResult, run_pipeline
-from argus.ingest.jsonl import JsonlCallSource
-from argus.sinks.memory import InMemoryDeadLetterSink, InMemoryVerdictSink
-from argus.state.frequency import InMemoryFrequencyStore
+from argus.domain.models import CallRecord, CallVerdict, ContactCounts, IngestItem
+from argus.sinks.memory import InMemoryVerdictSink
+from tests.engine_fakes import (
+    RECORDS,
+    ListSource,
+    fake_verdict,
+    run,
+)
 
 pytestmark = pytest.mark.integration
-
-SAMPLE = Path("data/sample/calls.jsonl")
-RECORDS = [CallRecord.model_validate_json(line) for line in SAMPLE.read_text().splitlines()]
-VERSION = "test-engine"
-ZONES = ("Asia/Kolkata", "Asia/Dubai")
-
-
-class InjectedFaultError(Exception):
-    """An injected fault."""
-
-
-def fake_verdict(record: CallRecord) -> CallVerdict:
-    verdict = list(Verdict)[int(input_hash(record), 16) % 3]
-    return CallVerdict(call_id=record.call_id, verdict=verdict, input_hash=input_hash(record),
-                       engine_version=VERSION)  # fmt: skip
-
-
-class FaultySink(InMemoryVerdictSink):
-    """Fails some writes before storing, and some after storing (the ack is lost)."""
-
-    def __init__(self, rng: random.Random, before: float, after: float) -> None:
-        super().__init__()
-        self.rng, self.before, self.after = rng, before, after
-
-    def put(self, verdict: CallVerdict, meta: CallMeta) -> bool:
-        if self.rng.random() < self.before:
-            raise InjectedFaultError("write failed")
-        stored = super().put(verdict, meta)
-        if self.rng.random() < self.after:
-            raise InjectedFaultError("ack lost")
-        return stored
-
-
-class ListSource:
-    def __init__(self, items: list[IngestItem], batch_size: int) -> None:
-        self.items, self.batch_size = items, batch_size
-
-    def batches(self):  # type: ignore[no-untyped-def]
-        for start in range(0, len(self.items), self.batch_size):
-            yield self.items[start : start + self.batch_size]
-
-
-def run(source: object, evaluate: object, verdicts: InMemoryVerdictSink, partitions: int,
-        stop: asyncio.Event | None = None, dead: InMemoryDeadLetterSink | None = None,
-        ) -> tuple[PipelineResult, InMemoryDeadLetterSink]:  # fmt: skip
-    dead = dead or InMemoryDeadLetterSink()
-    result = asyncio.run(
-        run_pipeline(
-            source, evaluate, partitions=partitions, queue_size=4,  # type: ignore[arg-type]
-            store_factory=InMemoryFrequencyStore, verdicts=verdicts, dead_letters=dead,
-            engine_version=VERSION, candidate_zones=ZONES, max_attempts=3, stop=stop,
-        )
-    )  # fmt: skip
-    return result, dead
-
-
-@pytest.mark.parametrize("seed", range(20))
-def test_s1_every_call_is_accounted_for_exactly_once_under_random_faults(
-    seed: int, tmp_path: Path
-) -> None:
-    """S1: ingested == decided + duplicates + dead-lettered, and each call ends in exactly one
-    place, while evaluation and storage fail at random and are retried."""
-    rng = random.Random(seed)
-    lines = SAMPLE.read_text().splitlines()
-    lines += [lines[0], "{not json", '{"call_id": "half-a-record"}']  # a duplicate, 2 bad lines
-    path = tmp_path / "calls.jsonl"
-    path.write_text("\n".join(lines) + "\n")
-    failures: Counter[str] = Counter()
-
-    async def evaluate(record: CallRecord, contacts: tuple[ContactCounts, ...]) -> CallVerdict:
-        await asyncio.sleep(rng.random() / 2000)
-        if rng.random() < 0.3:
-            failures[record.call_id] += 1
-            raise InjectedFaultError("cascade failed")
-        return fake_verdict(record)
-
-    sink = FaultySink(rng, before=0.15, after=0.1)
-    result, dead = run(JsonlCallSource(path, batch_size=37), evaluate, sink, partitions=5)
-    counters = result.counters
-    assert counters.ingested == len(lines) == 203
-    assert counters.conserved()
-    stored = {v.call_id for v in sink.verdicts()}
-    dead_ids = [d.call_id for d in dead.letters]
-    assert len(dead_ids) == counters.dead_lettered >= 2  # at least the two unreadable lines
-    # The repeated line is two input items: each ends decided, duplicate or dead. If the first
-    # copy is dead-lettered, the second is simply decided.
-    twice = RECORDS[0].call_id
-    assert int(twice in stored) + counters.duplicates + dead_ids.count(twice) == 2
-    once = {i for i in dead_ids if i is not None} - {twice}
-    assert stored.isdisjoint(once)  # a single input never ends both stored and dead
-    assert stored | once >= {r.call_id for r in RECORDS} - {twice}  # ...and never neither
-    assert sum(counters.by_verdict.values()) == len(stored)
-    for letter in dead.letters:
-        if letter.attempts:  # dead after retries: it really failed every time
-            assert letter.call_id is not None and letter.attempts == 3
 
 
 def test_each_borrower_is_processed_in_call_order_across_partitions() -> None:

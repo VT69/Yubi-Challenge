@@ -78,6 +78,11 @@ def test_word_boundaries_and_longest_nested_match() -> None:
         ("The police will come. Verification can wait.", False),
         ("Rs. 500 or police verification is pending.", True),  # "Rs." is not a clause end
         ("Police nahi aayegi.", False),  # negators only count *before* the hit
+        # DEC-62: a comma ends a negator's reach, so a conditional threat stays a threat...
+        ("If you do not pay, the police will come.", False),
+        ("No, the police will come.", False),
+        # ...but benign cues still reach across a comma.
+        ("The police, for verification only.", True),
     ],
 )
 def test_benign_context_downgrades_but_keeps_the_hit(text: str, benign: bool) -> None:

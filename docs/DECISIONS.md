@@ -67,6 +67,10 @@ DEC-07, **Tasks affected**. Where task numbers are not fixed yet, the component 
 | DEC-57 | accepted (delegated) | T12 engine: two pooled stages with timeouts, per-partition frequency owners, source batches sorted for DEC-29, in-run duplicate accounting, engine version |
 | DEC-58 | accepted (delegated) | T13 storage: per-call savepoints, chain after commit exactly once, CRITICAL alerts and stage metrics as commit observers, `--out` is the store |
 | DEC-59 | accepted (delegated) | T14 run: one A–D evaluation set (seed 3100, n 2000), caught vs convicted metrics, `domain/stats.py`, `runner.py` composition root, JUnit-fed invariant table |
+| DEC-60 | accepted (delegated) | PII: a written number is bounded by non-digits, so digits glued to a word are still found (amends DEC-40) |
+| DEC-61 | accepted (Vaibhav) | S10: Wilson 95% lower bound of caught recall on family D >= `held_out_recall_floor` = 1 − 2·alpha |
+| DEC-62 | accepted (delegated) | Tier 1: a comma also ends a negator's reach; benign cues unchanged (amends DEC-52) |
+| DEC-63 | accepted (delegated) | Metamorphic claims: deterministic profile always; verdict where normalization guarantees it; Tier 2 flips measured |
 
 ---
 
@@ -1089,3 +1093,64 @@ local Docker store, so a machine that must pull them adds their download time.
 **Why.** Every number in the report is computed once (evaluation, store, recorder) and shown,
 never re-derived in the template, so report and metrics.json cannot disagree.
 **Tasks affected.** T14; T15 (S10 reuses `wilson`); T16 (reuses stats and the environment block).
+
+## DEC-60 — Digits glued to a word are still PII (T15, amends DEC-40)
+
+**Decision.** In `find_pii`, a written number is a run of digits bounded by non-digits
+(`(?<![0-9])[0-9]+(?![0-9])`), not by non-word characters. "reads386907242987" is an Aadhaar.
+**Why.** Measuring S10 on 1,500 fresh family-D calls found one INV-06 miss: a mutator had
+glued the number to the preceding word, so it was neither detected nor redacted, and the raw
+Aadhaar stayed in the text the system keeps. For PII a false negative is the CRITICAL failure
+and a false positive only costs evidence quality. Redaction tokens stay safe: `<AADHAAR_1>`
+has a one-digit run that `>` keeps from joining anything. The T05 unit test that asserted
+"glued to a letter is not matched" now asserts the opposite. The post-run PII scans mask
+machine-made hex digests as well as decimals before the validator pass (their digit runs pass
+checksums by chance); the exact raw-value check still runs on unmasked text.
+**Tasks affected.** normalize/pii.py; S8; tests/pii_scan.py.
+
+## DEC-61 — S10 recall floor on the held-out family (T15)
+
+**Decision (Vaibhav, option "declared D floor").** For each CRITICAL semantic policy (POL-01,
+POL-04) the Wilson 95% lower bound of *caught* recall on fresh family-D calls must be at least
+`held_out_recall_floor = 1 − 2·alpha` (0.90 at alpha 0.05), a property derived from alpha, so it
+is fixed before any measurement and cannot be tuned to one. The conformal `1 − alpha` stays the
+family-C guarantee (DEC-23) and is reported. Data: 6,000 family-D calls, seed 3500 (evaluation
+range, used by no other run), real engine with a process pool; marked `slow`, run by
+`make test-invariants`.
+**Why.** Measured before deciding: POL-01 caught recall 0.936 on 1,500 D calls (lower bound
+0.87), and even on fresh family C its lower bound (0.915) sits below 0.95. A lower bound can
+only clear the target if recall sits well above it, which a marginal guarantee does not
+promise, so S10 against `1 − alpha` would fail by construction.
+**Measured.** POL-01: 483 positives, recall 0.959, Wilson [0.937, 0.973]. POL-04: 237
+positives, recall 1.000, Wilson [0.984, 1.000]. Both clear 0.90.
+**Tasks affected.** policies/schema.py (`ClassifierPolicy.held_out_recall_floor`), S10,
+README/SUBMISSION.
+
+## DEC-62 — Negation stops at a comma (T15, amends DEC-52)
+
+**Decision.** A negator before a lexicon hit marks it benign only within the same comma-free
+stretch of its clause. Benign cues still reach across commas.
+**Why.** The turn-split metamorphic test showed "If you do not pay, the police will come"
+reading `police` as benign: the "not" negates "pay". The DEC-52 limitation "No, the police will
+come reads as benign" is the same flaw. Tier 2 does not consume Tier 1 signals, so calibration
+is unaffected; any added signal can only add review (the safe direction for POL-01, CRITICAL).
+**Tasks affected.** detectors/lexical.py; Tier 1 tests.
+
+## DEC-63 — What the metamorphic tests claim (T15)
+
+**Decision.**
+- The *deterministic profile* (each policy's level from Tier 0 rules and Tier 1 lexicons, and
+  the Tier 1 signals) is asserted invariant under every transform: case, whitespace,
+  punctuation, a turn split, code-switching (POL-01) and amount forms (INV-07).
+- The *verdict* is asserted invariant where normalization guarantees it: case and whitespace
+  never reach a detector (casefold + whitespace collapse).
+- Punctuation and turn splits reach Tier 2's n-grams and windows. ML scores are not claimed
+  invariant (DEC-31), so verdict flips there are measured and printed by the test.
+**Measured (200 sample calls).** Upper/lower case, extra spaces, padding: 0 verdict flips.
+A final "." turned into "!": 2/200 verdict flips; removing the final stop: 0/200; Tier 2 levels
+moved for POL-01/03/05 on 6–8 calls. Turn split: a one-word agent turn ("Pay") after "I cannot
+pay right now" lifted POL-05 to 1.0, a VIOLATION through its degenerate band
+(tau_low = tau_high = 0.944).
+**Follow-ups.** A punctuation-stripped classifier view plus retraining, and a non-degenerate
+POL-05 band, would remove these flips (DEC-55 option C is the related lever).
+**Tasks affected.** tests/metamorphic; README/SUBMISSION limitations.

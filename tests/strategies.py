@@ -5,6 +5,7 @@ Every strategy builds *valid* objects: tests that want invalid input construct i
 
 from datetime import UTC, datetime, timedelta, timezone
 
+from hypothesis import settings
 from hypothesis import strategies as st
 
 from argus.domain.enums import EventKind, FindingKind, Severity, Tier
@@ -241,3 +242,9 @@ def spoken_forms(draw: st.DrawFn, digits: str) -> str:
     if style == "spoken":
         return " ".join(_SPOKEN_DIGITS[int(d)] for d in digits)
     return digits
+
+
+def heavy() -> settings:
+    """Settings for properties that run the real pipeline or engine per example: a third of the
+    active profile's examples (dev 16, ci 100), at least 10."""
+    return settings(max_examples=max(10, (settings.default.max_examples or 30) // 3))

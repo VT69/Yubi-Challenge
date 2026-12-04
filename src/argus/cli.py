@@ -162,7 +162,7 @@ def run(
         "models"
     ),
     junit: Annotated[
-        Path | None, typer.Option("--junit", help="pytest JUnit XML (default: OUT/junit.xml).")
+        Path | None, typer.Option("--junit", help="pytest JUnit XML (default: OUT/junit*.xml).")
     ] = None,
 ) -> None:
     """End to end: generate a seeded evaluation set (A-C + held-out D), audit, score, report."""

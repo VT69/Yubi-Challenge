@@ -1,7 +1,11 @@
 """S3 — Monotonicity: inserting a violating turn never improves the verdict.
 
-This file proves S3 at the decision level (T02): adding any finding never lowers the verdict.
-The transcript-level version (insert a violating turn into a call) is added with the engine.
+Proven at two levels (DEC-31):
+- decision level (T02): adding any finding never lowers the verdict;
+- system level (T15): inserting a Tier 0 violation into a real call (revoked consent, DNC, a
+  start outside the window, or an agent turn that speaks a valid Aadhaar) through the real
+  engine never improves the call's verdict: it becomes VIOLATION, with the injected policy's
+  Tier 0 finding. ML scores are not claimed to be monotone.
 """
 
 import pytest
@@ -11,7 +15,15 @@ from hypothesis import strategies as st
 from argus.domain.decision import decide
 from argus.domain.enums import FindingKind, Tier, Verdict
 from argus.domain.models import Finding, Thresholds
-from tests.strategies import findings, thresholds_maps
+from argus.engine.build import Engine
+from tests.engine_harness import (
+    INJECTED_POLICY,
+    TIER0_INJECTIONS,
+    inject_tier0,
+    judge,
+    sample_records,
+)
+from tests.strategies import aadhaar_numbers, findings, heavy, thresholds_maps
 
 pytestmark = pytest.mark.invariant
 
@@ -76,3 +88,22 @@ def test_raising_a_score_never_lowers_the_verdict(
         higher = 1.0  # a Tier 0 violation is already certain
     raised = [*found[:i], target.model_copy(update={"confidence": higher}), *found[i + 1 :]]
     assert decide(raised, bands) >= decide(found, bands)
+
+
+# ---------------------------------------------------------------- system level
+
+RECORDS = sample_records()
+
+
+@heavy()
+@given(index=st.integers(0, 199), kind=st.sampled_from(TIER0_INJECTIONS), aadhaar=aadhaar_numbers())
+def test_s3_inserting_a_tier0_violation_never_improves_the_call_verdict(
+    engine: Engine, index: int, kind: str, aadhaar: str
+) -> None:
+    record = RECORDS[index]
+    before = judge(engine, record)
+    after = judge(engine, inject_tier0(record, kind, aadhaar))
+    assert after.verdict >= before.verdict
+    assert after.verdict is Verdict.VIOLATION
+    assert any(f.policy_id == INJECTED_POLICY[kind] and f.tier is Tier.STRUCTURAL
+               and f.kind is FindingKind.VIOLATION for f in after.findings)  # fmt: skip

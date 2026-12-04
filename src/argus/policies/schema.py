@@ -251,6 +251,16 @@ class ClassifierPolicy(_PolicyBase):
     llm_judge: StrictBool = False
     params: FreeParams = Field(default_factory=dict)
 
+    @property
+    def held_out_recall_floor(self) -> float:
+        """The recall S10 requires on the held-out family (DEC-61): 1 - 2 * alpha.
+
+        `1 - alpha` is guaranteed only where calibration is exchangeable (family C, DEC-23).
+        Under template shift the miss rate may at most double. A rule fixed in advance, derived
+        from alpha, so it cannot be tuned to a measurement.
+        """
+        return max(0.0, 1.0 - 2.0 * float(self.alpha))
+
 
 class HybridPolicy(_PolicyBase):
     """A trigger with a deterministic obligation (ARCHITECTURE §2, INV-08).

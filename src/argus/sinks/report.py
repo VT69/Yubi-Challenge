@@ -57,18 +57,29 @@ def highlight(quote: str) -> Markup:
     return Markup("").join(pieces)
 
 
-def invariant_status(junit: Path | None) -> list[dict[str, Any]]:
-    """S1-S10 status from a pytest JUnit XML file (DEC-05). Without one: "not run"."""
-    results: dict[str, list[str]] = {}
-    if junit is not None and junit.is_file():
+_RANK = {"passed": 0, "skipped": 1, "failed": 2}
+
+
+def invariant_status(*junits: Path | None) -> list[dict[str, Any]]:
+    """S1-S10 status from pytest JUnit XML files (DEC-05), e.g. `make test` (fast) and
+    `make test-invariants` (adds the slow S10). A test in several files counts once, with its
+    worst outcome. Without any file: "not run"."""
+    cases: dict[tuple[str, str], str] = {}
+    for junit in junits:
+        if junit is None or not junit.is_file():
+            continue
         # Our own pytest output, not untrusted input.
         root = ElementTree.parse(junit).getroot()  # noqa: S314
         for case in root.iter("testcase"):
-            module = case.get("classname", "").rsplit(".", 1)[-1] + ".py"
+            key = (case.get("classname", ""), case.get("name", ""))
             failed = any(child.tag in {"failure", "error"} for child in case)
             skipped = any(child.tag == "skipped" for child in case)
             outcome = "failed" if failed else "skipped" if skipped else "passed"
-            results.setdefault(module, []).append(outcome)
+            cases[key] = max(cases.get(key, "passed"), outcome, key=_RANK.__getitem__)
+    results: dict[str, list[str]] = {}
+    for (classname, _), outcome in sorted(cases.items()):
+        module = classname.rsplit(".", 1)[-1] + ".py"
+        results.setdefault(module, []).append(outcome)
     rows = []
     for inv_id, statement, filename in INVARIANTS:
         outcomes = results.get(filename, [])

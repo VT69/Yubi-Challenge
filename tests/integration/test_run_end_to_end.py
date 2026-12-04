@@ -11,12 +11,9 @@ from typer.testing import CliRunner
 from argus.cli import app
 from argus.domain.models import CallRecord
 from argus.normalize.pii import find_pii
+from tests.pii_scan import leaked_values, validator_hits
 
 pytestmark = pytest.mark.integration
-
-# Decimal numbers the run computes (latencies, rates): their digits can pass a checksum by
-# chance, so the validator scan masks them; the raw-value check runs on the unmasked text.
-_DECIMAL = re.compile(r"\d+\.\d+(?:[eE][-+]?\d+)?")
 
 
 def test_run_writes_a_complete_self_contained_report_without_pii(tmp_path: Path) -> None:
@@ -45,6 +42,5 @@ def test_run_writes_a_complete_self_contained_report_without_pii(tmp_path: Path)
            for turn in CallRecord.model_validate_json(line).turns
            for m in find_pii(turn.text)}  # fmt: skip
     assert raw, "precondition: the generated calls carry PII"
-    assert find_pii(_DECIMAL.sub("0.0", html)) == []
-    compact = html.replace(" ", "").replace("-", "").upper()
-    assert not [v for v in raw if v.upper() in compact]
+    assert validator_hits(html) == []
+    assert leaked_values(html, raw) == []

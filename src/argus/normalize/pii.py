@@ -58,8 +58,10 @@ _SPOKEN = {
     "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
 }  # fmt: skip
 _REPEAT = {"double": 2, "triple": 3}
+# A written number is bounded by non-digits, not by non-word characters: ASR or obfuscation
+# can glue it to a word ("reads386907242987"), and that is still a spoken Aadhaar.
 _UNIT = re.compile(
-    r"(?<!\w)(?P<num>[0-9]+)(?!\w)"
+    r"(?<![0-9])(?P<num>[0-9]+)(?![0-9])"
     rf"|(?<![^\W\d_])(?P<word>{'|'.join(sorted(_SPOKEN, key=len, reverse=True))})(?![^\W\d_])"
     r"|(?<![^\W\d_])(?P<repeat>double|triple) (?P<repeated>"
     rf"{'|'.join(sorted(_SPOKEN, key=len, reverse=True))})(?![^\W\d_])"

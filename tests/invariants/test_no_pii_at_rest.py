@@ -10,7 +10,6 @@ Two layers:
 """
 
 import pickle
-import re
 from pathlib import Path
 
 import pytest
@@ -22,6 +21,7 @@ from argus.engine.audit import AuditSettings, audit_file
 from argus.normalize.enrich import NormalizedCall, enrich
 from argus.normalize.pii import find_pii
 from argus.sinks.sqlite_repo import dump_json
+from tests.pii_scan import leaked_values, validator_hits
 from tests.strategies import (
     aadhaar_numbers,
     call_records,
@@ -91,12 +91,6 @@ def test_normalized_call_holds_no_validatable_pii(case: tuple[CallRecord, list[s
         assert value not in serialized
 
 
-# Decimal numbers the run computes itself (latency sums, confidences). Their fraction digits can
-# pass a checksum by chance (about 1 in 10 for Luhn), so the validator scan masks them; the
-# exact raw-value check below still runs over the unmasked text.
-_DECIMAL = re.compile(r"\d+\.\d+(?:[eE][-+]?\d+)?")
-
-
 def _raw_pii(line: str) -> set[str]:
     record = CallRecord.model_validate_json(line)
     return {m.value for turn in record.turns for m in find_pii(turn.text)}
@@ -124,11 +118,8 @@ def test_s8_no_sink_or_log_holds_pii_after_an_audit_run(
     blobs["logs"] = logs.out + logs.err
     assert {"argus.db", "audit_chain.jsonl", "alerts.jsonl", "metrics.prom"} <= set(blobs)
     for name, text in blobs.items():
-        if name == "argus.db" or name.startswith("argus.db-"):
-            hits = []  # binary pages: covered by the dump and the raw-value check below
-        else:
-            hits = [m.kind for m in find_pii(_DECIMAL.sub("0.0", text))]
+        binary = name == "argus.db" or name.startswith("argus.db-")  # covered by the dump
+        hits = [] if binary else validator_hits(text)
         assert hits == [], f"{name} holds validatable PII: {hits}"
-        compact = text.replace(" ", "").replace("-", "").upper()
-        leaked = sorted(v for v in injected if v.upper() in compact)
+        leaked = leaked_values(text, injected)
         assert not leaked, f"{name} holds {len(leaked)} raw PII value(s) from the input"

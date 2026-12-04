@@ -106,7 +106,12 @@ def test_aadhaar_cannot_start_with_zero_or_one(first: str) -> None:
 def test_aadhaar_inside_a_longer_number_is_not_matched() -> None:
     kinds = [kind for kind, _ in found(f"77{AADHAAR}")]
     assert PiiKind.AADHAAR not in kinds
-    assert found(f"x{AADHAAR}") == []  # glued to a letter
+
+
+@pytest.mark.parametrize("text", [f"x{AADHAAR}", f"reads{AADHAAR}.", f"{AADHAAR}rupees"])
+def test_aadhaar_glued_to_a_word_is_still_found(text: str) -> None:
+    """DEC-60: ASR or obfuscation can glue a number to a word; it is still PII."""
+    assert [kind for kind, _ in found(text)] == [PiiKind.AADHAAR]
 
 
 # ------------------------------------------------------------------ cards

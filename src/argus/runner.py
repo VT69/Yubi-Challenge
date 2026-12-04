@@ -10,18 +10,15 @@ labels meet engine output. The engine itself never sees them (it reads calls.jso
 
 import json
 import os
-import platform
 import sqlite3
-import sys
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from argus import __version__
 from argus.audit.chain import verify
 from argus.domain.decision import finding_verdict
 from argus.domain.models import CallVerdict, Thresholds
 from argus.engine.audit import AuditSettings, audit_file
+from argus.environment import environment
 from argus.monitoring.evaluation import evaluate
 from argus.policies.loader import load_pack
 from argus.simulate.generator import GeneratorConfig, generate
@@ -67,9 +64,10 @@ def run_end_to_end(
     chain_check = verify(out / "audit_chain.jsonl")
     chain = {"ok": chain_check.ok, "entries": chain_check.entries, "head": chain_check.head,
              "first_bad_seq": chain_check.first_bad_seq, "reason": chain_check.reason}  # fmt: skip
-    junit = junit if junit is not None else out / "junit.xml"
-    invariants = invariant_status(junit)
-    environment = _environment(generator, workers, junit if junit.is_file() else None)
+    # Default: what `make test` and `make test-invariants` wrote into the same folder.
+    junits = [junit] if junit is not None else [out / "junit.xml", out / "junit-invariants.xml"]
+    invariants = invariant_status(*junits)
+    environment = _environment(generator, workers, [j for j in junits if j.is_file()])
     review = _review(out / "argus.db", verdicts, thresholds)
 
     metrics = {"summary": summary, "evaluation": evaluation, "chain": chain,
@@ -120,47 +118,11 @@ def _review(
     return items
 
 
-def _environment(generator: GeneratorConfig, workers: int, junit: Path | None) -> dict[str, Any]:
+def _environment(generator: GeneratorConfig, workers: int, junits: list[Path]) -> dict[str, Any]:
     return {
-        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "argus": __version__,
-        "commit": _commit(),
-        "python": sys.version.split()[0],
-        "platform": platform.platform(),
-        "cpu": _cpu_model(),
-        "logical_cores": os.cpu_count(),
+        **environment(),
         "workers": workers,
         "dataset": f"seed {generator.seed}, {generator.n} calls, families "
         f"{','.join(generator.families)} (held out: {','.join(sorted(HELD_OUT))})",
-        "invariant_results": str(junit) if junit else "none found",
+        "invariant_results": ", ".join(str(j) for j in junits) or "none found",
     }
-
-
-def _commit() -> str:
-    """ARGUS_COMMIT (set in Docker builds), else read .git directly: no subprocess."""
-    if commit := os.environ.get("ARGUS_COMMIT"):
-        return commit
-    git = Path(".git")
-    try:
-        head = (git / "HEAD").read_text(encoding="utf-8").strip()
-        if not head.startswith("ref: "):
-            return head
-        ref = head.removeprefix("ref: ")
-        if (git / ref).is_file():
-            return (git / ref).read_text(encoding="utf-8").strip()
-        for line in (git / "packed-refs").read_text(encoding="utf-8").splitlines():
-            if line.endswith(" " + ref):
-                return line.split(" ", 1)[0]
-    except OSError:
-        pass
-    return "unknown"
-
-
-def _cpu_model() -> str:
-    try:
-        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
-            if line.startswith("model name"):
-                return line.split(":", 1)[1].strip()
-    except OSError:
-        pass
-    return platform.processor() or "unknown"

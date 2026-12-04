@@ -72,3 +72,12 @@ def test_render_is_self_contained_and_shows_every_section() -> None:
         assert f"<h2>{heading}" in html
     assert '<mark>your <span class="pii">&lt;PAN_1&gt;</span> is overdue</mark>' in html
     assert html.count("<svg") == 3
+
+
+def test_invariant_status_merges_files_and_keeps_the_worst_outcome(tmp_path: Path) -> None:
+    case = '<testcase classname="tests.invariants.test_recall_floor" name="s10">{}</testcase>'
+    fast, full = tmp_path / "junit.xml", tmp_path / "junit-invariants.xml"
+    fast.write_text(f"<testsuite>{case.format('')}</testsuite>", encoding="utf-8")
+    full.write_text(f"<testsuite>{case.format('<failure/>')}</testsuite>", encoding="utf-8")
+    rows = {row["id"]: row for row in invariant_status(fast, full, tmp_path / "missing.xml")}
+    assert rows["S10"]["status"] == "failed" and rows["S10"]["tests"] == 1

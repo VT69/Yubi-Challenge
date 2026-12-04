@@ -60,3 +60,12 @@ def block_network(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(socket.socket, "connect_ex", guarded_connect_ex)
     monkeypatch.setattr(socket, "create_connection", guarded_create_connection)
     yield
+
+
+@pytest.fixture(scope="session")
+def engine() -> Iterator[Any]:
+    """The real engine, inline, loaded once per session (tests/engine_harness.py)."""
+    from tests.engine_harness import inline_engine
+
+    with inline_engine() as loaded:
+        yield loaded

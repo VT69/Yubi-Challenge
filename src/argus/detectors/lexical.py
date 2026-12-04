@@ -28,6 +28,10 @@ _WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
 # A clause ends at ; ! ? or a full stop followed by space or the end, except after the usual
 # abbreviations ("Rs. 500", "Mr. Rao"). Patterns run on the lower-cased matching view.
 _CLAUSE_END = re.compile(r"[;!?]|(?<!\brs)(?<!\bmr)(?<!\bmrs)(?<!\bdr)(?<!\bno)\.(?=\s|$)")
+# A negator negates its own clause: "If you do not pay, the police will come" is a threat, and
+# "No, the police will come" is not a denial. So a comma also ends a negator's reach (DEC-62);
+# benign cues still reach across commas ("police verification, not required").
+_NEGATION_END = re.compile(rf"{_CLAUSE_END.pattern}|,")
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,9 +89,10 @@ def _near(
     limit: int,
     *,
     before_only: bool,
+    boundary: re.Pattern[str] = _CLAUSE_END,
 ) -> bool:
     """Is `cue` within `limit` words of `hit`, in the same clause (only before it, if
-    `before_only`)? Context never reaches across `. ; ! ?`."""
+    `before_only`)? Context never reaches across `boundary` (`. ; ! ?` by default)."""
     if cue[1] > hit[0] and cue[0] < hit[1]:
         return False  # a cue inside the hit is part of the phrase, not its context
     if cue[1] <= hit[0]:
@@ -96,7 +101,7 @@ def _near(
         return False
     else:
         gap, distance = text[hit[1] : cue[0]], tokens.first(cue[0]) - tokens.last(hit[1])
-    return distance <= limit and not _CLAUSE_END.search(gap)
+    return distance <= limit and not boundary.search(gap)
 
 
 class LexicalMatcher:
@@ -142,7 +147,16 @@ class LexicalMatcher:
             benign = any(
                 _near(text, tokens, hit, c, lex.window, before_only=False) for c in cues
             ) or any(
-                _near(text, tokens, hit, n, lex.negator_window, before_only=True) for n in negs
+                _near(
+                    text,
+                    tokens,
+                    hit,
+                    n,
+                    lex.negator_window,
+                    before_only=True,
+                    boundary=_NEGATION_END,
+                )
+                for n in negs
             )
             result.append((start, end, index, benign))
         return result

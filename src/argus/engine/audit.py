@@ -42,6 +42,7 @@ class AuditSettings:
     workers: int = 4
     queue_size: int = 64
     batch_size: int = 10_000
+    llm: str | None = None  # ARGUS_LLM override (e.g. "mock" for benchmarks); None: environment
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +65,8 @@ def audit_file(settings: AuditSettings) -> dict[str, Any]:
 
 
 async def _audit(settings: AuditSettings) -> dict[str, Any]:
-    judge = judge_from_env(os.environ)
+    env = os.environ if settings.llm is None else {**os.environ, "ARGUS_LLM": settings.llm}
+    judge = judge_from_env(env)
     config = EngineConfig(settings.pack_path, settings.model_dir)
     paths = OutputPaths.under(settings.out)
     stop = asyncio.Event()

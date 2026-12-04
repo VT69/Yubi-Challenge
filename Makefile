@@ -1,6 +1,6 @@
 # Thin wrappers only: every target runs a command you can also type directly.
 .DEFAULT_GOAL := help
-.PHONY: help install lint format typecheck test test-all bench train generate run run-local pin-base clean
+.PHONY: help install lint format typecheck test test-invariants test-all bench train generate run run-local pin-base clean
 
 IMAGE ?= argus
 OUT   ?= out
@@ -24,6 +24,9 @@ typecheck: ## mypy --strict
 
 test: ## Fast suite (excludes bench and slow); results feed the report's invariant table
 	uv run pytest -m "not bench and not slow" --junitxml=$(OUT)/junit.xml
+
+test-invariants: ## S1-S10 (slow S10 included), with Hypothesis statistics per property
+	uv run pytest -m invariant --hypothesis-show-statistics --junitxml=$(OUT)/junit-invariants.xml
 
 test-all: ## Everything except benchmarks, with the ci Hypothesis profile
 	HYPOTHESIS_PROFILE=ci uv run pytest -m "not bench"

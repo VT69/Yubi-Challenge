@@ -1,12 +1,15 @@
 """S5 — Determinism: same input + same versions gives a byte-identical verdict.
 
-This file proves the basis of S5 at the domain level (T02): input_hash is identical for
-semantically equal records, changes when any field changes, and decide() is a pure function of
-the set of findings. The run-twice, compare-verdict-hashes test is added with the engine.
+Proven at two levels:
+- domain level (T02): input_hash is identical for semantically equal records, changes when any
+  field changes, and decide() is a pure function of the set of findings;
+- engine level (T15): the same call judged twice gives byte-identical canonical verdicts, and a
+  whole run gives byte-identical verdicts.jsonl for 1 and 8 workers.
 """
 
 from collections.abc import Callable
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,7 +20,10 @@ from argus.domain.canonical import canonical_json, input_hash
 from argus.domain.decision import decide
 from argus.domain.enums import EventKind
 from argus.domain.models import CallRecord, Finding, Thresholds
-from tests.strategies import IST, call_records, findings, thresholds_maps
+from argus.engine.audit import AuditSettings, audit_file
+from argus.engine.build import Engine
+from tests.engine_harness import MODELS, PACK, SAMPLE, judge, sample_records
+from tests.strategies import IST, call_records, findings, heavy, thresholds_maps
 
 pytestmark = pytest.mark.invariant
 
@@ -244,3 +250,36 @@ def test_decide_ignores_finding_order(
     """S5: the verdict depends on which findings exist, not on detector completion order."""
     shuffled = data.draw(st.permutations(found))
     assert decide(shuffled, bands) is decide(found, bands)
+
+
+# ---------------------------------------------------------------- engine level
+
+SAMPLE_RECORDS = sample_records()
+
+
+@heavy()
+@given(index=st.integers(0, 199))
+def test_s5_the_same_call_judged_twice_gives_byte_identical_verdicts(
+    engine: Engine, index: int
+) -> None:
+    record = SAMPLE_RECORDS[index]
+    first, second = judge(engine, record), judge(engine, record)
+    assert canonical_json(first) == canonical_json(second)
+    assert first.input_hash == input_hash(record)
+
+
+def audit(tmp_path: Path, workers: int) -> tuple[bytes, dict[str, object]]:
+    out = tmp_path / f"w{workers}"
+    summary = audit_file(AuditSettings(SAMPLE, out, PACK, MODELS, workers=workers, queue_size=4,
+                                       batch_size=64))  # fmt: skip
+    return (out / "verdicts.jsonl").read_bytes(), summary
+
+
+def test_s5_verdicts_are_identical_for_one_and_eight_workers(tmp_path: Path) -> None:
+    one, summary_one = audit(tmp_path, 1)
+    eight, summary_eight = audit(tmp_path, 8)
+    assert one == eight  # byte-identical: same verdicts, findings and order
+    for summary in (summary_one, summary_eight):
+        assert summary["ingested"] == 200 and summary["conserved"] is True
+        assert summary["dead_lettered"] == 0 and summary["duplicates"] == 0
+    assert len(one.splitlines()) == 200
