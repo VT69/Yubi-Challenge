@@ -53,6 +53,8 @@ DEC-07, **Tasks affected**. Where task numbers are not fixed yet, the component 
 | DEC-43 | accepted (delegated) | T06 labels: segment-tagged text spans plus an event oracle run on the final draft; record-level labels for metadata invariants |
 | DEC-44 | accepted (delegated) | T06 metadata: week Mon 30 Nov to Sun 6 Dec 2026, zone mix, 2% missing and 2% "IST" tz, policy parameters from the pack |
 | DEC-45 | accepted (delegated) | T06 family profiles: one mutation profile per family; D is the hardest and fully held out |
+| DEC-46 | accepted (delegated) | T07 event stream: turn markers; events in recorded order, then text signals by offset; renumbered seq; non-decreasing clock |
+| DEC-47 | accepted (delegated) | T07 monitor semantics: inclusive response deadline, half-open bounds, merged same-turn triggers, LATE vs INCOMPLETE/MISSING |
 
 ---
 
@@ -625,3 +627,53 @@ next to the templates would drift.
 **Why.** The held-out family should be the hardest, so the held-out number is a lower bound and
 not a flattering one. DEC-32 discloses that D shares the grammar and the author. The measured
 word-trigram overlap of D with A-C is 0.000; C with A-B is 0.039 for comparison.
+
+
+## DEC-46 — Event stream contract (T07)
+
+**Decision.** `extract_events(call, signals)` turns a NormalizedCall plus detector signals into one
+stream of `MonitorEvent(name, turn_idx, seq, t_ms, payload)`. Inside a turn, items come in this
+order:
+1. `turn.start`, one per turn, even an empty turn.
+2. Agent events, in their recorded `seq` order (DEC-03).
+3. Text signals, by character offset, then by name.
+`seq` is then renumbered 0, 1, 2... inside each turn. `t_ms` is the turn's `start_ms`, held
+non-decreasing (a running maximum) because overlapping turns (barge-in) are allowed.
+Normalization's PII findings become `signal.agent_pii`, carrying the token, kind, offsets and
+`final` flag, never the number. The code lives in `policies/event_stream.py`, not in
+`temporal.py`, to keep modules under ~300 lines.
+**Why.**
+- Turn markers give monitors a clock, so a missed deadline is known when the turn after it
+  starts, not only when the call ends. The in-call guard needs this.
+- The platform knows the order it did things in, so same-turn events are never reordered.
+- A text match has no position in time inside its turn, so it goes after the events.
+- Only a precedence check pairing an event with a signal in the same turn could be affected by
+  that choice, and no shipped policy does that. Revisit if one is added.
+
+## DEC-47 — Monitor semantics (T07)
+
+**Decision.**
+- **Absence:** every occurrence is a violation.
+- **Precedence:** every effect before the first cause is a violation, including an effect
+  earlier in the same turn.
+- **Response:** a trigger in turn t is answered by a later response in turn t + K or earlier
+  (inclusive). A same-turn response after the trigger counts. One response answers every
+  waiting trigger. Waiting triggers with the same name in the same turn share one obligation.
+  A miss is reported on the first event past t + K, or at `finish()` if the call ends first.
+  Hybrid policies (INV-08) compile to this monitor.
+- **Bounded existence:** `turn_idx < within_turns` and `t_ms < within_ms`, both half-open
+  (INV-04's 3 means turns 0-2). With both set, both must hold. The fallback signal satisfies
+  only inside the bound. Outcomes follow DEC-35:
+  - LATE (final): reported when a complete event arrives after the bound;
+  - INCOMPLETE: an event lacking a required payload value, e.g. `lender_named: true` from
+    `require_lender_name`;
+  - MISSING: no event and no fallback at all.
+  INCOMPLETE and MISSING are reported at `finish()`, and the INV-04 rule (T08) maps them to
+  violation or review.
+- **Misuse:** feeding an event out of order or after `finish()` raises `MonitorOrderError`.
+**Why.** Each rule matches the generator's oracle (DEC-43), so monitor and label can be compared
+directly; an integration test checks INV-04 and INV-05 on 600 generated calls. State stays O(1)
+per call. Response holds at most (K + 1) x |triggers| obligations, a constant set by the policy,
+not by call length.
+**Open for T08.** Whether INCOMPLETE (disclosure event without the lender) is final. It is a
+structured event, so DEC-27 allows final; the generator labels it a violation.

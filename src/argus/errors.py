@@ -14,3 +14,11 @@ class PolicyPackError(ArgusError):
 
     The message always names the pack file and, where there is one, the policy id.
     """
+
+
+class MonitorOrderError(ArgusError):
+    """A temporal monitor was fed an event out of stream order, or after `finish()`.
+
+    Monitors judge order, so an out-of-order stream would make every verdict meaningless: fail
+    loudly instead of returning a wrong answer.
+    """
