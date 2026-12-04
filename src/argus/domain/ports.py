@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from datetime import datetime
 from typing import Protocol
 
-from argus.domain.models import CallVerdict, DeadLetter, IngestItem
+from argus.domain.models import CallMeta, CallVerdict, DeadLetter, IngestItem, ReviewItem
 
 
 class FrequencyStore(Protocol):
@@ -42,8 +42,10 @@ class CallSource(Protocol):
 class VerdictSink(Protocol):
     """Verdict storage, idempotent on (call_id, input_hash, engine_version) (DEC-30)."""
 
-    def put(self, verdict: CallVerdict) -> bool:
-        """Store the verdict. Returns False, changing nothing, if its key is already stored."""
+    def put(self, verdict: CallVerdict, meta: CallMeta) -> bool:
+        """Store the verdict and the call's metadata. Returns False, changing nothing, if the
+        key is already stored. A stored verdict is final for its key: a replay never rewrites
+        it (DEC-30)."""
         ...
 
     def get(self, call_id: str, input_hash: str, engine_version: str) -> CallVerdict | None: ...
@@ -51,3 +53,28 @@ class VerdictSink(Protocol):
 
 class DeadLetterSink(Protocol):
     def put(self, letter: DeadLetter) -> None: ...
+
+
+class Repository(VerdictSink, Protocol):
+    """Durable storage for verdicts, findings, the review queue and dead letters (ARCHITECTURE
+    §5). Writes are batched: `flush` commits and only then appends to the audit chain."""
+
+    def put_dead(self, letter: DeadLetter) -> None:
+        """Store a dead letter (committed at once: they are rare and must not be lost)."""
+        ...
+
+    def flush(self) -> None: ...
+
+    def review_queue(self, limit: int = 50) -> list[ReviewItem]:
+        """Open review items, highest priority first (ties by call_id)."""
+        ...
+
+    def close(self) -> None: ...
+
+
+class RepositoryObserver(Protocol):
+    """Told about writes once they are committed: alerts and metrics hang off this."""
+
+    def committed(self, verdict: CallVerdict, chain_seq: int) -> None: ...
+
+    def dead_lettered(self, letter: DeadLetter) -> None: ...

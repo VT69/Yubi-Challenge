@@ -10,7 +10,7 @@ import pytest
 
 from argus.domain.canonical import input_hash
 from argus.domain.enums import Verdict
-from argus.domain.models import CallRecord, CallVerdict, ContactCounts, IngestItem
+from argus.domain.models import CallMeta, CallRecord, CallVerdict, ContactCounts, IngestItem
 from argus.engine.pipeline import PipelineResult, run_pipeline
 from argus.ingest.jsonl import JsonlCallSource
 from argus.sinks.memory import InMemoryDeadLetterSink, InMemoryVerdictSink
@@ -41,10 +41,10 @@ class FaultySink(InMemoryVerdictSink):
         super().__init__()
         self.rng, self.before, self.after = rng, before, after
 
-    def put(self, verdict: CallVerdict) -> bool:
+    def put(self, verdict: CallVerdict, meta: CallMeta) -> bool:
         if self.rng.random() < self.before:
             raise InjectedFaultError("write failed")
-        stored = super().put(verdict)
+        stored = super().put(verdict, meta)
         if self.rng.random() < self.after:
             raise InjectedFaultError("ack lost")
         return stored

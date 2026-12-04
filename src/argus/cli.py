@@ -141,7 +141,12 @@ def audit(
         f"({summary['calls_per_s']:.1f} calls/s, workers={workers}): {counts}; "
         f"duplicates {summary['duplicates']}, dead-lettered {summary['dead_lettered']}"
     )
-    typer.echo(f"wrote {out}/verdicts.jsonl, {out}/dead_letters.jsonl, {out}/audit_summary.json")
+    typer.echo(
+        f"review queue {summary['review_open']} open, alerts {summary['alerts_raised']}, "
+        f"audit chain {summary['chain_entries']} entries"
+    )
+    typer.echo(f"wrote {out}/argus.db, audit_chain.jsonl, alerts.jsonl, metrics.prom, "
+               "verdicts.jsonl, dead_letters.jsonl, audit_summary.json")  # fmt: skip
 
 
 @app.command()
@@ -248,8 +253,18 @@ def _labelled(
 
 @app.command("verify-chain")
 def verify_chain(path: Annotated[Path, typer.Argument(help="Audit chain JSONL file.")]) -> None:
-    """Verify the integrity of a hash-chained audit log."""
-    _not_implemented("verify-chain")
+    """Verify the integrity of a hash-chained audit log. Exit 1 at the first bad entry."""
+    from argus.audit.chain import verify
+
+    if not path.is_file():
+        typer.echo(f"argus verify-chain: no such file: {path}", err=True)
+        raise typer.Exit(code=2)
+    check = verify(path)
+    if not check.ok:
+        typer.echo(f"BROKEN at seq {check.first_bad_seq}: {check.reason} "
+                   f"({check.entries} entries verified before it)", err=True)  # fmt: skip
+        raise typer.Exit(code=1)
+    typer.echo(f"OK: {check.entries} entries, head {check.head}")
 
 
 if __name__ == "__main__":

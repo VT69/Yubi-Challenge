@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from argus import __version__
 from argus.detectors.llm.tier3 import JudgeSettings
-from argus.engine.cascade import Cascade, Timeouts
+from argus.engine.cascade import Cascade, LatencyObserver, Timeouts, ignore_latency
 from argus.engine.stages import Detectors, EngineConfig, init_worker, load_detectors, warm_up
 
 
@@ -40,6 +40,7 @@ def open_engine(
     workers: int,
     judge: JudgeSettings | None = None,
     timeouts: Timeouts | None = None,
+    on_latency: LatencyObserver = ignore_latency,
 ) -> Iterator[Engine]:
     """workers >= 1: a pool of that many processes (spawned, so no forked event-loop state).
     workers == 0: everything inline in this process (tests, debugging)."""
@@ -64,6 +65,7 @@ def open_engine(
             executor=executor,
             judge=judge,
             timeouts=timeouts or Timeouts(),
+            on_latency=on_latency,
         )
         yield Engine(cascade, detectors, executor, workers)
     finally:

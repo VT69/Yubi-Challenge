@@ -1,20 +1,27 @@
 """S8 — No PII at rest: no sink contains an unredacted PAN, Aadhaar or card number.
 
-This file proves the basis of S8 at the normalization level (T05): whatever generated PII is
-injected into a call's turns, in whatever written or spoken form, the NormalizedCall that every
-detector and sink receives contains no substring that any PII validator accepts. The post-run
-scan of the database, logs and report is added with the sinks.
+Two layers:
+- the basis, at the normalization level (T05): whatever generated PII is injected into a call's
+  turns, in whatever written or spoken form, the NormalizedCall that every detector and sink
+  receives contains no substring that any PII validator accepts;
+- the post-run scan (T13): after a real audit of calls that carry PII, nothing the run left
+  behind (database, audit chain, alerts, metrics, exports, logs) holds a validatable PII value
+  or any of the raw values from the input. The HTML report joins the scan in T14.
 """
 
 import pickle
+import re
+from pathlib import Path
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
 from argus.domain.models import CallRecord, Turn
+from argus.engine.audit import AuditSettings, audit_file
 from argus.normalize.enrich import NormalizedCall, enrich
 from argus.normalize.pii import find_pii
+from argus.sinks.sqlite_repo import dump_json
 from tests.strategies import (
     aadhaar_numbers,
     call_records,
@@ -82,3 +89,46 @@ def test_normalized_call_holds_no_validatable_pii(case: tuple[CallRecord, list[s
     serialized = repr(call) + str(pickle.dumps(call))
     for value in injected:
         assert value not in serialized
+
+
+# Decimal numbers the run computes itself (latency sums, confidences). Their fraction digits can
+# pass a checksum by chance (about 1 in 10 for Luhn), so the validator scan masks them; the
+# exact raw-value check below still runs over the unmasked text.
+_DECIMAL = re.compile(r"\d+\.\d+(?:[eE][-+]?\d+)?")
+
+
+def _raw_pii(line: str) -> set[str]:
+    record = CallRecord.model_validate_json(line)
+    return {m.value for turn in record.turns for m in find_pii(turn.text)}
+
+
+def test_s8_no_sink_or_log_holds_pii_after_an_audit_run(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """S8: audit sample calls that carry PAN/Aadhaar/card numbers, then scan every output file,
+    the database dump and the captured logs with the same validators."""
+    lines = Path("data/sample/calls.jsonl").read_text(encoding="utf-8").splitlines()
+    with_pii = [line for line in lines if _raw_pii(line)]
+    assert len(with_pii) >= 5  # the precondition: the input really holds PII
+    injected = set().union(*(_raw_pii(line) for line in with_pii))
+    stream = tmp_path / "pii.jsonl"
+    stream.write_text("\n".join(with_pii + lines[:10]) + "\n", encoding="utf-8")
+    out = tmp_path / "out"
+    audit_file(AuditSettings(stream, out, Path("policies/lending_v1.yaml"), Path("models"),
+                             workers=0))  # fmt: skip
+
+    logs = capfd.readouterr()
+    blobs = {path.name: path.read_bytes().decode("utf-8", "replace")
+             for path in sorted(out.iterdir()) if path.is_file()}  # fmt: skip
+    blobs["argus.db (dump)"] = dump_json(out / "argus.db")
+    blobs["logs"] = logs.out + logs.err
+    assert {"argus.db", "audit_chain.jsonl", "alerts.jsonl", "metrics.prom"} <= set(blobs)
+    for name, text in blobs.items():
+        if name == "argus.db" or name.startswith("argus.db-"):
+            hits = []  # binary pages: covered by the dump and the raw-value check below
+        else:
+            hits = [m.kind for m in find_pii(_DECIMAL.sub("0.0", text))]
+        assert hits == [], f"{name} holds validatable PII: {hits}"
+        compact = text.replace(" ", "").replace("-", "").upper()
+        leaked = sorted(v for v in injected if v.upper() in compact)
+        assert not leaked, f"{name} holds {len(leaked)} raw PII value(s) from the input"

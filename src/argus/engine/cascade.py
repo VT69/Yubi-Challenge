@@ -5,9 +5,14 @@ becomes ERROR findings for the policies it covers, so the call goes to NEEDS_REV
 closed). A worker process cannot be pre-empted mid-stage: the timeout frees the call, and the
 stuck process finishes in the background. Infrastructure failures (a broken pool) propagate to
 the partition worker, which retries and finally dead-letters the call.
+
+`on_latency(stage, seconds)` is told how long each stage took (rules, classifier, judge, and
+the whole call). It feeds metrics only: a timing never reaches a verdict, so verdicts stay
+deterministic (S5).
 """
 
 import asyncio
+import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import Executor
 from dataclasses import dataclass
@@ -22,6 +27,11 @@ from argus.engine.stages import Detectors, RulesOutput, errors, run_classifier, 
 from argus.policies.schema import ClassifierPolicy
 
 T = TypeVar("T")
+LatencyObserver = Callable[[str, float], None]
+
+
+def ignore_latency(stage: str, seconds: float) -> None:
+    """The default latency observer."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,16 +58,19 @@ class Cascade:
         executor: Executor | None = None,
         judge: JudgeSettings | None = None,
         timeouts: Timeouts = Timeouts(),  # frozen, so one shared default is safe
+        on_latency: LatencyObserver = ignore_latency,
     ) -> None:
         self.detectors, self.thresholds = detectors, thresholds
         self.engine_version = engine_version
         self._executor, self._judge, self._timeouts = executor, judge, timeouts
+        self.on_latency = on_latency
 
     async def evaluate(
         self, record: CallRecord, contacts: tuple[ContactCounts, ...]
     ) -> CallVerdict:
+        started = time.perf_counter()
         registry = self.detectors.registry
-        rules = await self._stage(run_rules, (record, contacts), self._timeouts.rules_s)
+        rules = await self._stage("rules", run_rules, (record, contacts), self._timeouts.rules_s)
         if rules is None:
             message = f"rules stage timed out after {self._timeouts.rules_s:g}s"
             rules = RulesOutput(None, tuple(errors(registry, self.detectors.rules_ids,
@@ -67,7 +80,9 @@ class Cascade:
             message = "tier 2 skipped: the call could not be normalized"
             findings += errors(registry, self.detectors.classifier_ids, Tier.CLASSIFIER, message)
         else:
-            scored = await self._stage(run_classifier, (rules.call,), self._timeouts.classifier_s)
+            scored = await self._stage(
+                "classifier", run_classifier, (rules.call,), self._timeouts.classifier_s
+            )
             if scored is None:
                 message = f"classifier stage timed out after {self._timeouts.classifier_s:g}s"
                 scored = tuple(errors(registry, self.detectors.classifier_ids, Tier.CLASSIFIER,
@@ -75,6 +90,7 @@ class Cascade:
             findings += scored
             findings += await self._judge_uncertain(rules, scored)
         findings.sort(key=finding_order)
+        self.on_latency("call", time.perf_counter() - started)
         return CallVerdict(
             call_id=record.call_id,
             verdict=decide(findings, self.thresholds),
@@ -84,16 +100,20 @@ class Cascade:
         )
 
     async def _stage(
-        self, fn: Callable[..., T], args: tuple[object, ...], timeout_s: float
+        self, name: str, fn: Callable[..., T], args: tuple[object, ...], timeout_s: float
     ) -> T | None:
         """Run a stage in the pool (or inline without one). None means it timed out."""
-        if self._executor is None:
-            return fn(*args)
-        future = asyncio.get_running_loop().run_in_executor(self._executor, fn, *args)
+        started = time.perf_counter()
         try:
-            return await asyncio.wait_for(future, timeout=timeout_s)
-        except TimeoutError:
-            return None
+            if self._executor is None:
+                return fn(*args)
+            future = asyncio.get_running_loop().run_in_executor(self._executor, fn, *args)
+            try:
+                return await asyncio.wait_for(future, timeout=timeout_s)
+            except TimeoutError:
+                return None
+        finally:
+            self.on_latency(name, time.perf_counter() - started)
 
     async def _judge_uncertain(
         self, rules: RulesOutput, scored: tuple[Finding, ...]
@@ -114,5 +134,7 @@ class Cascade:
             quotes = rules.quotes.get(policy.id, ())
             turn = finding.evidence.turn_idx
             request = build_request(rules.call, policy, turn, finding.confidence, quotes)
+            started = time.perf_counter()
             added += await escalate(self._judge, request, policy)
+            self.on_latency("judge", time.perf_counter() - started)
         return added

@@ -65,6 +65,7 @@ DEC-07, **Tasks affected**. Where task numbers are not fixed yet, the component 
 | DEC-55 | accepted (Vaibhav, option B) | tau_high = lowest score whose bands all reach a precision floor (0.9); the review budget is a reported target |
 | DEC-56 | accepted (delegated) | T11 LLM judge: raw-text port + one guard, blind real judge, escalate-only finding mapping, raw httpx adapters, in-memory daily budget |
 | DEC-57 | accepted (delegated) | T12 engine: two pooled stages with timeouts, per-partition frequency owners, source batches sorted for DEC-29, in-run duplicate accounting, engine version |
+| DEC-58 | accepted (delegated) | T13 storage: per-call savepoints, chain after commit exactly once, CRITICAL alerts and stage metrics as commit observers, `--out` is the store |
 
 ---
 
@@ -1011,3 +1012,46 @@ calls/day, 70× the 100k target.
 - Tier 2 scores one call per pool round trip; batching per partition would amortize the
   TF-IDF transform.
 - The judge budget is per process.
+
+## DEC-58 — Storage, audit chain, review queue, alerts and metrics (T13)
+
+**Decision.**
+- **Ports.** `VerdictSink.put(verdict, meta)` now also takes `CallMeta` (ids, borrower,
+  agent version, start time, turn and event counts, never the transcript). `Repository`
+  (verdict sink + dead letters + `flush` + `review_queue`) and `RepositoryObserver`
+  (`committed`, `dead_lettered`) live in `domain/ports.py` (DEC-02).
+- **SQLite adapter** (WAL, `synchronous=NORMAL`). Tables `calls`, `verdicts`, `findings`,
+  `review_queue`, `dead_letter`, keyed by (call_id, input_hash, engine_version); dead letters by
+  (position, call_id, reason). `INSERT OR IGNORE`, so a replay changes nothing (S6).
+- **Atomic per call.** One call's rows are written under a SAVEPOINT; a failed write rolls all
+  of them back, so the worker's retry starts clean (no verdict row without its findings).
+- **Batched, then chained.** Rows commit every 200 new verdicts (and at once for a dead letter).
+  Only after the commit is each new verdict appended to the chain and its `chain_seq` recorded.
+  On open, rows with `chain_seq` NULL (a crash after commit) are looked up in the chain by
+  `verdict_hash` first and appended only if missing: each committed verdict is chained exactly
+  once.
+- **Chain.** As the T13 prompt specifies; `hash` covers every other field including seq and ts.
+  `verify` names the first bad seq. Truncating the tail still verifies; the anchor that catches
+  it is the database's `chain_seq` (production: publish the head hash to WORM storage). One
+  appender per file is enforced in-process only (no cross-platform file lock).
+- **Review queue.** Every NEEDS_REVIEW verdict, priority = DEC-13 `review_priority`, with the
+  policy that set it; read in (priority desc, call_id) order.
+- **Alerts.** A JSON line for each finding that by itself forces VIOLATION (`finding_verdict`)
+  on a CRITICAL policy; a CRITICAL score in the review band is not an alert. Ids and evidence
+  location only, no quote. Delivery is at-least-once (crash recovery may re-announce);
+  `alert_id` is the dedupe key.
+- **Metrics.** Prometheus text file, one `CollectorRegistry` per run (no global state).
+  Counters count what this process committed (a pure replay shows none). Latency is per
+  *stage*: `rules` (Tier 0 + Tier 1, one stage per DEC-57), `classifier`, `judge`, `call`,
+  measured in the event loop, so it includes the wait for a free worker process.
+- **`--out` is the store.** Auditing into the same directory again is a replay. The JSONL
+  exports are rewritten from the store in key order.
+- **S8 scan.** The post-run scan masks decimal numbers the run computes (latency sums,
+  confidences) before the validator pass: their digits pass Luhn by chance (seen in
+  `metrics.prom`). The exact raw-value check runs over the unmasked text.
+**Why.** Every rule above is the smallest one that keeps S6 (replay changes nothing), S9
+(tamper-evident, exactly once) and S8 (no PII at rest) provable, with crash points named.
+**Tasks affected.** T13; T14 (report reads the store and `metrics.prom`); T16 (per-tier
+latency inside the worker process, if wanted).
+**Follow-ups.** `engine/audit.py` wires concrete adapters (as in T12); CLAUDE.md §4 puts wiring
+in `cli.py` only, so moving it there is a candidate cleanup.

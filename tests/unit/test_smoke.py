@@ -45,7 +45,7 @@ def test_every_package_imports_and_documents_itself(package: str) -> None:
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "args",
-    [["run"], ["bench"], ["verify-chain", "chain.jsonl"]],
+    [["run"], ["bench"]],
 )
 def test_stub_commands_exit_with_not_implemented(args: list[str]) -> None:
     result = runner.invoke(app, args)

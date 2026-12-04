@@ -21,7 +21,14 @@ import structlog
 
 from argus.domain.canonical import input_hash
 from argus.domain.enums import Verdict
-from argus.domain.models import CallRecord, CallVerdict, ContactCounts, DeadLetter, IngestItem
+from argus.domain.models import (
+    CallMeta,
+    CallRecord,
+    CallVerdict,
+    ContactCounts,
+    DeadLetter,
+    IngestItem,
+)
 from argus.domain.ports import DeadLetterSink, FrequencyStore, VerdictSink
 from argus.normalize.timezone import resolve_zones
 from argus.state.frequency import contact_counts
@@ -87,7 +94,8 @@ class PartitionWorker:
         for attempt in range(1, self.max_attempts + 1):
             try:
                 verdict = await self._attempt(record)
-                self.verdicts.put(verdict)  # False: already stored (our lost ack, or a replay)
+                # False: already stored (our own lost ack, or an earlier run's verdict).
+                self.verdicts.put(verdict, CallMeta.of(record, key[1]))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # retried, then dead-lettered: never lost

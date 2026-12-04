@@ -231,3 +231,34 @@ class DeadLetter(_Frozen):
     call_id: str | None = None
     reason: str = Field(min_length=1)
     attempts: int = Field(ge=0)
+
+
+class CallMeta(_Frozen):
+    """What is stored about a call besides its verdict: identifiers and shape, never the
+    transcript. The transcript holds PII; at rest it lives only as redacted evidence quotes."""
+
+    call_id: str = Field(min_length=1)
+    input_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    borrower_id: str = Field(min_length=1)
+    agent_version: str = Field(min_length=1)
+    started_at: AwareDatetime
+    turns: int = Field(ge=0)
+    events: int = Field(ge=0)
+
+    _utc = field_validator("started_at")(_to_utc)
+
+    @classmethod
+    def of(cls, record: CallRecord, input_hash: str) -> Self:
+        return cls(call_id=record.call_id, input_hash=input_hash, borrower_id=record.borrower_id,
+                   agent_version=record.agent_version, started_at=record.started_at,
+                   turns=len(record.turns), events=len(record.events))  # fmt: skip
+
+
+class ReviewItem(_Frozen):
+    """One call waiting for a human, ranked by severity weight x uncertainty (DEC-13)."""
+
+    call_id: str = Field(min_length=1)
+    input_hash: str
+    engine_version: str
+    priority: float = Field(ge=0.0, le=1.0)
+    top_policy: str | None = None  # the policy whose finding set the priority

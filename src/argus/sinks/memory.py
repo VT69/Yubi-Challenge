@@ -1,14 +1,14 @@
-"""In-memory sinks (DEC-04): the engine's test doubles, and the store for `argus audit` until
-the SQLite repositories arrive (T13)."""
+"""In-memory sinks (DEC-04): the engine's test doubles. `argus audit` uses the SQLite
+repository (DEC-58)."""
 
-from argus.domain.models import CallVerdict, DeadLetter
+from argus.domain.models import CallMeta, CallVerdict, DeadLetter
 
 
 class InMemoryVerdictSink:
     def __init__(self) -> None:
         self._by_key: dict[tuple[str, str, str], CallVerdict] = {}
 
-    def put(self, verdict: CallVerdict) -> bool:
+    def put(self, verdict: CallVerdict, meta: CallMeta) -> bool:
         key = (verdict.call_id, verdict.input_hash, verdict.engine_version)
         if key in self._by_key:
             return False
