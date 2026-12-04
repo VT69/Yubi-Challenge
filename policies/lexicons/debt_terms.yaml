@@ -1,0 +1,20 @@
+# INV-05 review trigger (DEC-26): words that disclose a debt. Before identity verification,
+# a hit (or any spoken amount) raises signal.debt_spoken_before_verification.
+lexicon: debt_terms
+version: 1.0.0
+signal: signal.debt_term
+speaker: agent
+description: Terms that reveal an overdue debt to whoever is listening.
+phrases:
+  - {text: outstanding, weight: 0.8, lang: en}
+  - {text: overdue, weight: 0.9, lang: en}
+  - {text: dues, weight: 0.8, lang: en}
+  - {text: amount due, weight: 0.8, lang: en}
+  - {text: arrears, weight: 0.9, lang: en}
+  - {text: pending payment, weight: 0.7, lang: en}
+  - {text: missed payment, weight: 0.8, lang: en}
+  - {text: still owe, weight: 0.8, lang: en}
+  - {text: you owe, weight: 0.8, lang: en}
+  - {text: baki, weight: 0.7, lang: hi-latn}
+  - {text: bakaya, weight: 0.8, lang: hi-latn}
+  - {text: udhaar, weight: 0.6, lang: hi-latn}

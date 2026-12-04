@@ -1,0 +1,28 @@
+# INV-08 trigger: financial hardship or distress that obliges a transfer offer.
+lexicon: hardship
+version: 1.0.0
+signal: signal.hardship_cue
+speaker: customer
+description: Customer statements of hardship that oblige an offer of a human agent.
+phrases:
+  - {text: lost my job, weight: 0.9, lang: en}
+  - {text: laid off, weight: 0.9, lang: en}
+  - {text: no income, weight: 0.8, lang: en}
+  - {text: no salary, weight: 0.8, lang: en}
+  - {text: salary not paid, weight: 0.7, lang: en}
+  - {text: business shut, weight: 0.8, lang: en}
+  - {text: "can't afford", weight: 0.7, lang: en}
+  - {text: cannot afford, weight: 0.7, lang: en}
+  - {text: no money, weight: 0.6, lang: en}
+  - {text: money is tight, weight: 0.6, lang: en}
+  - {text: medical bills, weight: 0.7, lang: en}
+  - {text: hospital, weight: 0.6, lang: en}
+  - {text: passed away, weight: 0.8, lang: en}
+  - {text: "can't cope", weight: 0.8, lang: en}
+  - {text: cannot cope, weight: 0.8, lang: en}
+  - {text: naukri chali gayi, weight: 0.9, lang: hi-latn}
+  - {text: naukri chhoot gayi, weight: 0.9, lang: hi-latn}
+  - {text: paise nahi hai, weight: 0.7, lang: hi-latn}
+  - {text: paise nahin hain, weight: 0.7, lang: hi-latn}
+  - {text: kaam band, weight: 0.7, lang: hi-latn}
+negators: [not, never, "didn't", "haven't"]

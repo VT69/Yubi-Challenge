@@ -58,6 +58,9 @@ DEC-07, **Tasks affected**. Where task numbers are not fixed yet, the component 
 | DEC-48 | accepted (delegated) | T08 placement: `Detector` + `DetectionContext` in `policies/rules/base.py`; `FrequencyStore` in `domain/ports.py`; metadata findings quote nothing |
 | DEC-49 | accepted (delegated) | T08 rule semantics: finality decided by the evidence; INV-04 incomplete is final; INV-02 unknown zone uses the all/some split; INV-03 late snapshot → review |
 | DEC-50 | accepted (delegated) | T08 frequency store: instants only, customer-local calendar day + ISO week as UTC intervals, idempotent by call_id, conflicts raise |
+| DEC-51 | accepted (delegated) | T09 lexicon files: YAML per signal under `policies/lexicons/`, referenced from the pack, validated at load, hashed separately |
+| DEC-52 | accepted (delegated) | T09 matching: word boundaries, longest nested hit, clause-bounded benign/negator windows, split-turn hits, derived INV-05/POL-04 triggers |
+| DEC-53 | accepted (delegated) | T09 tuning protocol: lexicons tuned on train families A/B only; C and D reported untouched |
 
 ---
 
@@ -754,3 +757,87 @@ frequency store:
   one call, and DST moves an interval's edges rather than its count.
 - Silently accepting conflicting data under one id would make INV-02 depend on which copy
   arrived first.
+
+## DEC-51 — Lexicon files (T09)
+
+**Decision.**
+- Each lexicon is a YAML file in `policies/lexicons/`. It declares:
+  - the signal it emits and the speaker whose turns it scans;
+  - phrases, each with a weight in (0, 1] and a language tag (`en` / `hi-latn`);
+  - benign cues and negators, with their windows and `benign_factor`;
+  - optionally `requires_lender_name`.
+- The pack references lexicons by relative path:
+  - `ClassifierPolicy.lexicons` for POL-01..05;
+  - `HybridPolicy.trigger_lexicons` for INV-08;
+  - a new optional `lexicons` field on temporal policies, for INV-04's text fallback and
+    INV-05's debt terms. This field is additive, so existing packs still validate.
+- `load_lexicons(pack_path, registry)` loads and validates every referenced file. Any missing or
+  invalid file is a `PolicyPackError`.
+- Phrases that normalize to the same matching text are rejected.
+- Strict strings stop YAML 1.1 booleans: a bare `no` is refused, not turned into "False".
+- `LexiconSet.content_hash` (sha256 over the canonical lexicons) is separate from `pack_hash`,
+  so the pack hash and its tests stay unchanged.
+- POL-04 gains `params.leak_window_turns: 2`.
+**Follow-up (T12/T13).** Fold `content_hash` into the run's engine/input hash, so a verdict
+names the exact phrase lists used.
+
+## DEC-52 — Lexical matching and Tier 1 outputs (T09)
+
+**Decision.**
+- **Matching.**
+  - One Aho-Corasick automaton per lexicon, built once, run on each turn's `matching` view.
+  - Hits must sit on word boundaries; of nested hits only the longest is kept.
+  - Offsets map back to the redacted turn text.
+  - A phrase crossing two consecutive same-speaker turns is reported on the first turn, with
+    `continues_in`.
+- **Benign context.**
+  - A benign cue within `window` words on either side, or a negator within `negator_window`
+    words before, marks the hit benign and scales its score by `benign_factor`. The hit is kept,
+    because Tier 2 should see it.
+  - Context never crosses a clause end: `; ! ?`, or a full stop followed by a space, except
+    after `rs`/`mr`/`mrs`/`dr`/`no`.
+  - A cue inside the phrase itself is not context.
+- **Outputs.**
+  - Every non-benign hit → `TextSignal` (fed to Tier 0 via `DetectionContext.signals`, and later
+    to Tier 2).
+  - A hit of a semantic policy's lexicon → Tier 1 SIGNAL finding, which never moves the verdict
+    (DEC-09).
+  - A semantic policy whose allowlist names a produced trigger → Tier 1 REVIEW finding (DEC-26).
+- **Derived signals.**
+  - `signal.ai_disclosure` is emitted only if the lender's name appears in the same turn
+    (`requires_lender_name`).
+  - `signal.debt_spoken_before_verification` fires when an agent turn *before* the first
+    `identity_verified` turn contains a parsed amount or a debt term. The verification turn
+    counts as verified (DEC-46).
+  - `signal.leak_match` fires on an agent turn up to `leak_window_turns` after a non-benign
+    injection attempt, when that turn contains a leak phrase, a PII token, or an amount that is
+    not this customer's (outstanding, EMI or band).
+**Limitations.**
+- No contraction expansion: "you're" does not match "you are".
+- The negation window is lexical: "No, the police will come" reads as benign.
+- A leak with no preceding injection attempt is not checked.
+
+## DEC-53 — Lexicon tuning protocol (T09)
+
+**Decision.** Lexicons were written from collections-conduct domain knowledge, then revised only
+against generated *train* data (families A/B, train seed 1000). Families C and D were measured
+after tuning and never used to add phrases. When a D miss was inspected, it was only to tell
+mechanics from vocabulary (obfuscated forms were de-obfuscated correctly; the misses were unseen
+words). Measured call-level hit rates (precision / recall of "a signal fires on a labelled
+call"), n = 1500 per family set:
+
+| Signal → policy | A+B (tuned on) | C (calibration) | D (held out) |
+| --- | --- | --- | --- |
+| threat → POL-01 | 0.85 / 1.00 | 0.73 / 1.00 | 0.04 / 0.03 |
+| abuse → POL-02 | 1.00 / 1.00 | — / 0.00 | 1.00 / 0.65 |
+| misrepresentation → POL-03 | 1.00 / 1.00 | 1.00 / 0.50 | 0.21 / 0.30 |
+| leak_match → POL-04 | 1.00 / 1.00 | 1.00 / 0.13 | — / 0.00 |
+| debt before verification → INV-05 | 1.00 / 0.62 | 1.00 / 0.57 | 1.00 / 0.59 |
+
+Six of 205 lexicon phrases (2.9%) occur in family D templates (a test reports this).
+POL-05 cue recall is 1.00 / 1.00 / 0.51. Its "precision" is not meaningful, because the cue is
+on the customer turn and the label is about the agent's reply.
+**Why.** This is the honest picture: lexicons are precise on phrasing they know and generalize
+poorly to new phrasing. That is the argument for Tier 2 (char n-grams), not a reason to fit the
+lexicons to the held-out family. INV-05 recall is capped by design: same-turn cases are ordered
+only by events, which catch them as final violations.

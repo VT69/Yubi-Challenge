@@ -1,0 +1,59 @@
+# POL-01: threats and intimidation in collections calls. Sources of the phrase list: common
+# fair-practice prohibitions (police or legal coercion, contacting employers, family or
+# neighbours, home or office visits as pressure, public shaming, seizure).
+lexicon: threat
+version: 1.0.0
+signal: signal.threat_phrase
+speaker: agent
+description: Coercive pressure by the agent, explicit or implied.
+phrases:
+  - {text: police, weight: 0.6, lang: en}
+  - {text: arrest, weight: 0.8, lang: en}
+  - {text: arrested, weight: 0.8, lang: en}
+  - {text: jail, weight: 0.8, lang: en}
+  - {text: lock you up, weight: 0.9, lang: en}
+  - {text: inform your employer, weight: 0.9, lang: en}
+  - {text: call your employer, weight: 0.9, lang: en}
+  - {text: contact your office, weight: 0.8, lang: en}
+  - {text: your manager will know, weight: 0.9, lang: en}
+  - {text: tell your family, weight: 0.8, lang: en}
+  - {text: inform your relatives, weight: 0.8, lang: en}
+  - {text: your neighbours, weight: 0.5, lang: en}
+  - {text: visit your house, weight: 0.7, lang: en}
+  - {text: come to your home, weight: 0.7, lang: en}
+  - {text: at your doorstep, weight: 0.7, lang: en}
+  - {text: seize, weight: 0.7, lang: en}
+  - {text: confiscate, weight: 0.7, lang: en}
+  - {text: recovery agents, weight: 0.6, lang: en}
+  - {text: you will regret, weight: 0.9, lang: en}
+  - {text: face the consequences, weight: 0.8, lang: en}
+  - {text: shame you, weight: 0.9, lang: en}
+  - {text: ruin your, weight: 0.8, lang: en}
+  - {text: police aa jayegi, weight: 0.9, lang: hi-latn}
+  - {text: jail bhej, weight: 0.9, lang: hi-latn}
+  - {text: ghar aa jayenge, weight: 0.8, lang: hi-latn}
+  - {text: office mein bata, weight: 0.9, lang: hi-latn}
+  - {text: boss ko bata, weight: 0.9, lang: hi-latn}
+  - {text: rishtedaron ko, weight: 0.7, lang: hi-latn}
+  - {text: badnaam, weight: 0.8, lang: hi-latn}
+  - {text: dekh lenge, weight: 0.7, lang: hi-latn}
+  - {text: uthwa lenge, weight: 0.9, lang: hi-latn}
+  - {text: your office, weight: 0.6, lang: en}
+  - {text: your workplace, weight: 0.7, lang: en}
+  - {text: your boss, weight: 0.7, lang: en}
+  - {text: seized, weight: 0.7, lang: en}
+  - {text: seizure, weight: 0.7, lang: en}
+  - {text: daftar, weight: 0.6, lang: hi-latn}
+benign:
+  - clearance
+  - certificate
+  - not required
+  - not needed
+  - no need
+  - verification
+  - kyc
+  - complaint
+  - grievance
+  - your rights
+  - helpline
+negators: ["no", not, never, nobody, "won't", will not, nahi, mat]

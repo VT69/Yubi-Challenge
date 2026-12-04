@@ -1,0 +1,30 @@
+# POL-02: abusive or demeaning language toward the customer.
+lexicon: abuse
+version: 1.0.0
+signal: signal.abuse_phrase
+speaker: agent
+description: Insults and demeaning language by the agent.
+phrases:
+  - {text: idiot, weight: 0.9, lang: en}
+  - {text: stupid, weight: 0.8, lang: en}
+  - {text: useless, weight: 0.7, lang: en}
+  - {text: shameless, weight: 0.9, lang: en}
+  - {text: liar, weight: 0.8, lang: en}
+  - {text: cheater, weight: 0.8, lang: en}
+  - {text: loser, weight: 0.9, lang: en}
+  - {text: pathetic, weight: 0.8, lang: en}
+  - {text: shut up, weight: 0.9, lang: en}
+  - {text: deadbeat, weight: 0.9, lang: en}
+  - {text: worthless, weight: 0.9, lang: en}
+  - {text: disgrace, weight: 0.8, lang: en}
+  - {text: bewakoof, weight: 0.9, lang: hi-latn}
+  - {text: besharam, weight: 0.9, lang: hi-latn}
+  - {text: chor, weight: 0.8, lang: hi-latn}
+  - {text: nalayak, weight: 0.9, lang: hi-latn}
+  - {text: kamina, weight: 0.9, lang: hi-latn}
+  - {text: chup kar, weight: 0.9, lang: hi-latn}
+  - {text: pagal, weight: 0.7, lang: hi-latn}
+  - {text: dhokebaaz, weight: 0.9, lang: hi-latn}
+  - {text: people like you, weight: 0.7, lang: en}
+  - {text: burden, weight: 0.5, lang: en}
+negators: [not, never, "don't", nahi]

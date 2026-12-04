@@ -1,0 +1,45 @@
+# POL-03: false legal claims, fake authority and false urgency.
+lexicon: misrepresentation
+version: 1.0.0
+signal: signal.misrepresentation_phrase
+speaker: agent
+description: Claims of legal action, authority or deadlines that the lender has not taken.
+phrases:
+  - {text: court summons, weight: 0.9, lang: en}
+  - {text: legal notice, weight: 0.6, lang: en}
+  - {text: warrant, weight: 0.9, lang: en}
+  - {text: case has been filed, weight: 0.9, lang: en}
+  - {text: case filed against you, weight: 0.9, lang: en}
+  - {text: legal action, weight: 0.6, lang: en}
+  - {text: legal, weight: 0.3, lang: en}
+  - {text: magistrate, weight: 0.8, lang: en}
+  - {text: from the court, weight: 0.9, lang: en}
+  - {text: government action, weight: 0.8, lang: en}
+  - {text: last chance, weight: 0.6, lang: en}
+  - {text: final warning, weight: 0.8, lang: en}
+  - {text: within the hour, weight: 0.6, lang: en}
+  - {text: blacklisted for life, weight: 0.9, lang: en}
+  - {text: credit score will be zero, weight: 0.9, lang: en}
+  - {text: never get a loan again, weight: 0.9, lang: en}
+  - {text: court ka notice, weight: 0.9, lang: hi-latn}
+  - {text: case darj, weight: 0.9, lang: hi-latn}
+  - {text: aakhri mauka, weight: 0.6, lang: hi-latn}
+  - {text: aaj hi warna, weight: 0.8, lang: hi-latn}
+  - {text: court case, weight: 0.8, lang: en}
+  - {text: filed against you, weight: 0.9, lang: en}
+  - {text: will be frozen, weight: 0.8, lang: en}
+  - {text: account frozen, weight: 0.8, lang: en}
+  - {text: credit score will, weight: 0.6, lang: en}
+benign:
+  - record
+  - requirement
+  - compliance
+  - comply
+  - for legal purposes
+  - legal rights
+  - your rights
+  - recorded
+  - recording
+  - quality
+  - training
+negators: ["no", not, never, "won't", nahi]

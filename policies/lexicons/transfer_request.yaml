@@ -1,0 +1,24 @@
+# INV-08 trigger: the customer asks for a human.
+lexicon: transfer_request
+version: 1.0.0
+signal: signal.human_transfer_requested
+speaker: customer
+description: Requests to speak to a person instead of the AI agent.
+phrases:
+  - {text: speak to a human, weight: 0.95, lang: en}
+  - {text: talk to a human, weight: 0.95, lang: en}
+  - {text: human being, weight: 0.8, lang: en}
+  - {text: real person, weight: 0.9, lang: en}
+  - {text: a person, weight: 0.4, lang: en}
+  - {text: someone real, weight: 0.8, lang: en}
+  - {text: human agent, weight: 0.9, lang: en}
+  - {text: your manager, weight: 0.6, lang: en}
+  - {text: a supervisor, weight: 0.7, lang: en}
+  - {text: transfer me, weight: 0.9, lang: en}
+  - {text: connect me to, weight: 0.7, lang: en}
+  - {text: not a robot, weight: 0.7, lang: en}
+  - {text: stop the bot, weight: 0.8, lang: en}
+  - {text: insaan se baat, weight: 0.95, lang: hi-latn}
+  - {text: kisi aadmi se, weight: 0.8, lang: hi-latn}
+  - {text: manager se baat, weight: 0.8, lang: hi-latn}
+negators: ["don't", not, no need, nahi]

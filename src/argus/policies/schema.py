@@ -146,6 +146,8 @@ class _TemporalBase(_PolicyBase):
     tier: ClassVar[Tier] = Tier.STRUCTURAL
     kind: Literal["temporal"]
     scope: Literal["call"] = "call"
+    # Lexicons whose Tier 1 signals feed this policy's text fallback or review triggers (DEC-51).
+    lexicons: tuple[LexiconPath, ...] = ()
     params: FreeParams = Field(default_factory=dict)
 
 
@@ -221,7 +223,7 @@ class BoundedExistencePolicy(_TemporalBase):
 
 
 class LexicalPolicy(_PolicyBase):
-    """Tier 1 only. Lexicon files become required when T09 lands."""
+    """Tier 1 only. Every listed lexicon file must exist and validate (`policies.lexicons`)."""
 
     tier: ClassVar[Tier] = Tier.LEXICAL
     kind: Literal["lexical"]

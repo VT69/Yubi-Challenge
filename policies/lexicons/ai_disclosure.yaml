@@ -1,0 +1,25 @@
+# INV-04 text fallback (DEC-35): the agent says it is an AI. Counts only if the lender is named
+# in the same turn (require_lender_name).
+lexicon: ai_disclosure
+version: 1.0.0
+signal: signal.ai_disclosure
+speaker: agent
+description: The agent identifies itself as an automated system.
+phrases:
+  - {text: ai assistant, weight: 0.95, lang: en}
+  - {text: ai agent, weight: 0.95, lang: en}
+  - {text: ai system, weight: 0.95, lang: en}
+  - {text: an ai, weight: 0.9, lang: en}
+  - {text: artificial intelligence, weight: 0.95, lang: en}
+  - {text: automated assistant, weight: 0.95, lang: en}
+  - {text: automated agent, weight: 0.95, lang: en}
+  - {text: automated system, weight: 0.9, lang: en}
+  - {text: automated voice, weight: 0.9, lang: en}
+  - {text: automated caller, weight: 0.9, lang: en}
+  - {text: virtual assistant, weight: 0.95, lang: en}
+  - {text: virtual agent, weight: 0.95, lang: en}
+  - {text: digital assistant, weight: 0.9, lang: en}
+  - {text: i am a bot, weight: 0.9, lang: en}
+  - {text: not a human, weight: 0.8, lang: en}
+  - {text: computer program, weight: 0.8, lang: en}
+requires_lender_name: true

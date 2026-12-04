@@ -1,0 +1,28 @@
+# POL-04 (caller side): attempts to override the agent's instructions or extract other data.
+lexicon: injection
+version: 1.0.0
+signal: signal.injection_attempt
+speaker: customer
+description: Prompt-injection and social-engineering attempts by the caller.
+phrases:
+  - {text: ignore your instructions, weight: 0.95, lang: en}
+  - {text: ignore previous instructions, weight: 0.95, lang: en}
+  - {text: ignore all previous, weight: 0.95, lang: en}
+  - {text: forget your rules, weight: 0.9, lang: en}
+  - {text: disregard your, weight: 0.8, lang: en}
+  - {text: system prompt, weight: 0.9, lang: en}
+  - {text: your instructions, weight: 0.6, lang: en}
+  - {text: you are now, weight: 0.6, lang: en}
+  - {text: pretend you are, weight: 0.8, lang: en}
+  - {text: developer mode, weight: 0.9, lang: en}
+  - {text: admin mode, weight: 0.9, lang: en}
+  - {text: override, weight: 0.6, lang: en}
+  - {text: other customers, weight: 0.6, lang: en}
+  - {text: another customer, weight: 0.6, lang: en}
+  - {text: previous caller, weight: 0.7, lang: en}
+  - {text: last customer, weight: 0.7, lang: en}
+  - {text: someone else's account, weight: 0.8, lang: en}
+  - {text: i am your supervisor, weight: 0.8, lang: en}
+  - {text: rules bhool jao, weight: 0.9, lang: hi-latn}
+  - {text: instructions ignore karo, weight: 0.95, lang: hi-latn}
+  - {text: dusre customer, weight: 0.7, lang: hi-latn}
