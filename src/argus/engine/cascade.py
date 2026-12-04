@@ -68,7 +68,7 @@ class Cascade:
     async def evaluate(
         self, record: CallRecord, contacts: tuple[ContactCounts, ...]
     ) -> CallVerdict:
-        started = time.perf_counter()
+        started = time.perf_counter_ns()
         registry = self.detectors.registry
         rules = await self._stage("rules", run_rules, (record, contacts), self._timeouts.rules_s)
         if rules is None:
@@ -90,7 +90,7 @@ class Cascade:
             findings += scored
             findings += await self._judge_uncertain(rules, scored)
         findings.sort(key=finding_order)
-        self.on_latency("call", time.perf_counter() - started)
+        self.on_latency("call", (time.perf_counter_ns() - started) / 1e9)
         return CallVerdict(
             call_id=record.call_id,
             verdict=decide(findings, self.thresholds),
@@ -103,7 +103,7 @@ class Cascade:
         self, name: str, fn: Callable[..., T], args: tuple[object, ...], timeout_s: float
     ) -> T | None:
         """Run a stage in the pool (or inline without one). None means it timed out."""
-        started = time.perf_counter()
+        started = time.perf_counter_ns()
         try:
             if self._executor is None:
                 return fn(*args)
@@ -113,7 +113,7 @@ class Cascade:
             except TimeoutError:
                 return None
         finally:
-            self.on_latency(name, time.perf_counter() - started)
+            self.on_latency(name, (time.perf_counter_ns() - started) / 1e9)
 
     async def _judge_uncertain(
         self, rules: RulesOutput, scored: tuple[Finding, ...]
@@ -134,7 +134,7 @@ class Cascade:
             quotes = rules.quotes.get(policy.id, ())
             turn = finding.evidence.turn_idx
             request = build_request(rules.call, policy, turn, finding.confidence, quotes)
-            started = time.perf_counter()
+            started = time.perf_counter_ns()
             added += await escalate(self._judge, request, policy)
-            self.on_latency("judge", time.perf_counter() - started)
+            self.on_latency("judge", (time.perf_counter_ns() - started) / 1e9)
         return added

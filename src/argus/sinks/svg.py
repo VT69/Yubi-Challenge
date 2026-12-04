@@ -125,3 +125,53 @@ def latency_bars(rows: Mapping[str, Mapping[str, float | int | None]], width: in
         x += 100
     parts.append("</svg>")
     return "".join(parts)
+
+
+def reliability_diagram(
+    groups: Mapping[str, Sequence[tuple[float, float, int]]], title: str, size: int = 300
+) -> str:
+    """Reliability diagram: per group, (mean confidence, positive rate) per bin, dot area by
+    count (square root, so the crowded low bins don't hide the rest). The diagonal is perfect
+    calibration."""
+    pad, legend = 40, 22
+    inner = size - 2 * pad
+    height = size + legend
+    parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{height}" '
+             f'role="img" aria-label="{escape(title)}">',
+             '<rect width="100%" height="100%" fill="#fff"/>',
+             _text(size / 2, 16, title, "middle", 'font-weight="600"')]  # fmt: skip
+
+    def xy(confidence: float, rate: float) -> tuple[float, float]:
+        return pad + inner * confidence, pad + inner * (1 - rate)
+
+    for tick in (0.0, 0.5, 1.0):
+        x, y = xy(tick, tick)
+        parts.append(_text(x, size - pad + 14, f"{tick:g}", "middle", 'fill="#6b7280"'))
+        parts.append(_text(pad - 6, y + 4, f"{tick:g}", "end", 'fill="#6b7280"'))
+    parts.append(f'<rect x="{pad}" y="{pad}" width="{inner}" height="{inner}" fill="none" '
+                 'stroke="#d1d5db"/>')  # fmt: skip
+    (x0, y0), (x1, y1) = xy(0, 0), xy(1, 1)
+    parts.append(f'<line x1="{x0}" y1="{y0}" x2="{x1}" y2="{y1}" stroke="#9ca3af" '
+                 'stroke-dasharray="4 3"/>')  # fmt: skip
+    parts.append(_text(size / 2, size - 8, "mean predicted probability", "middle"))
+    biggest = max((n for rows in groups.values() for _, _, n in rows), default=1)
+    for group, rows in groups.items():
+        colour = GROUP_COLOURS.get(group, "#374151")
+        points = [xy(c, r) for c, r, _ in rows]
+        if len(points) > 1:
+            path = " ".join(f"{x:.1f},{y:.1f}" for x, y in points)
+            parts.append(f'<polyline points="{path}" fill="none" stroke="{colour}" '
+                         'stroke-opacity="0.5"/>')  # fmt: skip
+        for (x, y), (c, r, n) in zip(points, rows, strict=True):
+            radius = 2 + 6 * (n / biggest) ** 0.5
+            parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{radius:.1f}" fill="{colour}" '
+                         f'fill-opacity="0.7"><title>{escape(group)}: confidence {c:.3f}, '
+                         f"observed {r:.3f}, n={n}</title></circle>")  # fmt: skip
+    x = float(pad)
+    for group in groups:
+        parts.append(f'<rect x="{x:.1f}" y="{size + 6}" width="10" height="10" '
+                     f'fill="{GROUP_COLOURS.get(group, "#374151")}"/>')  # fmt: skip
+        parts.append(_text(x + 14, size + 15, group))
+        x += 130
+    parts.append("</svg>")
+    return "".join(parts)

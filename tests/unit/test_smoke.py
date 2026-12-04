@@ -8,7 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 import argus
-from argus.cli import NOT_IMPLEMENTED_EXIT_CODE, app
+from argus.cli import app
 
 runner = CliRunner()
 
@@ -40,17 +40,6 @@ def test_every_package_imports_and_documents_itself(package: str) -> None:
     module = importlib.import_module(f"argus.{package}")
     assert module.__doc__, f"argus.{package} needs a docstring stating its responsibility"
     assert "Allowed dependencies" in module.__doc__
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "args",
-    [["bench"]],
-)
-def test_stub_commands_exit_with_not_implemented(args: list[str]) -> None:
-    result = runner.invoke(app, args)
-    assert result.exit_code == NOT_IMPLEMENTED_EXIT_CODE
-    assert "not implemented yet" in result.output
 
 
 @pytest.mark.unit

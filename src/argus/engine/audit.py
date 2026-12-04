@@ -88,7 +88,7 @@ async def _audit(settings: AuditSettings) -> dict[str, Any]:
         contextlib.closing(SqliteRepository(paths.db, chain, (alerts, metrics))) as repository,
     ):
         await warm(engine)
-        started = time.perf_counter()
+        started = time.perf_counter_ns()
         result = await run_pipeline(
             JsonlCallSource(settings.input_path, settings.batch_size),
             engine.cascade.evaluate,
@@ -102,7 +102,7 @@ async def _audit(settings: AuditSettings) -> dict[str, Any]:
             stop=stop,
         )
         repository.flush()
-        elapsed = time.perf_counter() - started
+        elapsed = (time.perf_counter_ns() - started) / 1e9
         summary = _summary(result, elapsed, engine.engine_version, settings.workers)
         summary.update(chain_entries=chain.seq, alerts_raised=alerts.raised,
                        review_open=repository.review_open(),

@@ -60,7 +60,7 @@ class HeadSpec:
     precision_floor: float
 
 
-def _window_labels(windows: Sequence[Window], data: Sequence[LabelledCall], pid: str) -> list[int]:
+def window_labels(windows: Sequence[Window], data: Sequence[LabelledCall], pid: str) -> list[int]:
     return [int((pid, w.turn_idx) in data[w.call_index].positives) for w in windows]
 
 
@@ -74,8 +74,8 @@ def fit(train: Sequence[LabelledCall], calibration: Sequence[LabelledCall],
     x_cal = featurizer.transform(as_matrix(cal_windows))
     heads: dict[str, Any] = {}
     for spec in specs:
-        y_train = _window_labels(train_windows, train, spec.policy_id)
-        y_cal = _window_labels(cal_windows, calibration, spec.policy_id)
+        y_train = window_labels(train_windows, train, spec.policy_id)
+        y_cal = window_labels(cal_windows, calibration, spec.policy_id)
         for name, labels in (("training", y_train), ("calibration", y_cal)):
             # CalibratedClassifierCV still splits its data 5-fold (with a frozen head each fold
             # just predicts), so it needs 5 windows of each class.
@@ -135,7 +135,7 @@ def evaluate(model: TrainedModel, data: Sequence[LabelledCall],
         precision, recall = _ratio(flagged_tp, flagged), _ratio(flagged_tp, pos)
         f1 = (2 * precision * recall / (precision + recall)
               if precision and recall else 0.0)  # fmt: skip
-        labels = _window_labels(windows, data, pid)
+        labels = window_labels(windows, data, pid)
         report[pid] = {
             "calls": len(rows), "positives": pos,
             "precision": precision, "recall": recall, "f1": f1,

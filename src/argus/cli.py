@@ -1,11 +1,10 @@
 """Command-line interface.
 
 This module is the composition root: the only place that wires concrete adapters together.
-Commands that are not implemented yet exit with NOT_IMPLEMENTED_EXIT_CODE.
 """
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, NoReturn
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
@@ -32,16 +31,9 @@ app = typer.Typer(
     add_completion=False,
 )
 
-NOT_IMPLEMENTED_EXIT_CODE = 2
-
 OutDir = Annotated[Path, typer.Option("--out", help="Directory for generated output.")]
 PolicyPath = Annotated[Path, typer.Option("--policies", help="Policy pack YAML.")]
 DEFAULT_PACK = Path("policies/lending_v1.yaml")
-
-
-def _not_implemented(command: str) -> NoReturn:
-    typer.echo(f"argus {command}: not implemented yet", err=True)
-    raise typer.Exit(code=NOT_IMPLEMENTED_EXIT_CODE)
 
 
 @app.command()
@@ -190,9 +182,60 @@ def run(
 
 
 @app.command()
-def bench(out: OutDir = Path("out")) -> None:
-    """Run reproducible benchmarks."""
-    _not_implemented("bench")
+def bench(
+    out: OutDir = Path("out"),
+    n: Annotated[int, typer.Option("--n", min=1, help="Calls for detection.")] = 2000,
+    seed: Annotated[int, typer.Option("--seed", help="Evaluation seed (DEC-22 range).")] = 3700,
+    repeats: Annotated[int, typer.Option("--repeats", min=1, help="Latency runs.")] = 5,
+    latency_calls: Annotated[int, typer.Option("--latency-calls", min=1)] = 500,
+    throughput_calls: Annotated[int, typer.Option("--throughput-calls", min=1)] = 1000,
+    throughput_repeats: Annotated[int, typer.Option("--throughput-repeats", min=1)] = 3,
+    worker_counts: Annotated[
+        str, typer.Option("--worker-counts", help="Comma-separated worker counts.")
+    ] = "1,2,4,8",
+    calibration_calls: Annotated[
+        int, typer.Option("--calibration-calls", min=1, help="Labelled calls per ECE group.")
+    ] = 2000,
+    policies: PolicyPath = DEFAULT_PACK,
+    models: Annotated[Path, typer.Option("--models", help="Trained Tier 2 artifacts.")] = Path(
+        "models"
+    ),
+) -> None:
+    """Reproducible benchmarks: latency, throughput, detection, calibration, operations."""
+    import time
+
+    from argus.benchmark import BenchConfig, run_bench
+    from argus.errors import ArgusError
+
+    started = time.perf_counter()
+    try:
+        counts = tuple(sorted({int(w) for w in worker_counts.split(",") if w.strip()}))
+    except ValueError as exc:
+        raise typer.BadParameter(f"--worker-counts: {worker_counts!r}") from exc
+    if not counts or min(counts) < 1:
+        raise typer.BadParameter("--worker-counts needs positive integers")
+    pack = load_pack(policies)
+    config = BenchConfig(latency_calls=latency_calls, repeats=repeats,
+                         throughput_calls=throughput_calls,
+                         throughput_repeats=throughput_repeats, worker_counts=counts,
+                         calibration_calls=calibration_calls)  # fmt: skip
+    generator = _generator_config(pack, n=n, seed=seed, families=("A", "B", "C", "D"))
+
+    def labelled(size: int, families: tuple[str, ...], group_seed: int) -> "list[LabelledCall]":
+        return _labelled(pack, size, families, group_seed)
+
+    try:
+        result = run_bench(out, generator, config, pack_path=policies, model_dir=models,
+                           labelled=labelled)  # fmt: skip
+    except (ArgusError, OSError) as exc:
+        typer.echo(f"argus bench: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    call = result["latency_ms"]["call"]
+    rates = ", ".join(f"{w} workers {r['median']}/s" for w, r in result["throughput"].items())
+    typer.echo(f"call latency p50 {call['p50']['median']} ms, p99 {call['p99']['median']} ms; "
+               f"throughput {rates}")  # fmt: skip
+    typer.echo(f"wrote {out}/bench.json and {out}/BENCHMARKS.md "
+               f"in {time.perf_counter() - started:.1f}s")  # fmt: skip
 
 
 @app.command()

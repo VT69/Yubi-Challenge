@@ -47,20 +47,8 @@ def run_end_to_end(
     calls_path, labels_path = write_dataset(generate(generator), data_dir)
     summary = audit_file(AuditSettings(calls_path, out, pack_path, model_dir, workers=workers))
 
-    labels = {label.call_id: label for label in read_labels(labels_path)}
-    truth = {cid: label.violated for cid, label in labels.items()}
-    groups = {cid: "held-out" if label.family in HELD_OUT else "in-distribution"
-              for cid, label in labels.items()}  # fmt: skip
-    thresholds = {pid: Thresholds.model_validate(t) for pid, t in summary["thresholds"].items()}
-    # The store may hold verdicts from earlier runs: score only this engine's verdicts.
-    engine = summary["engine_version"]
-    verdicts = [v for v in _read_verdicts(out / "verdicts.jsonl")
-                if v.call_id in truth and v.engine_version == engine]  # fmt: skip
-    pack = load_pack(pack_path)
-    policies = [{"id": p.id, "name": p.name, "severity": p.severity.value,
-                 "kind": type(p).__name__.removesuffix("Policy")}
-                for p in sorted(pack.values(), key=lambda p: p.id)]  # fmt: skip
-    evaluation = evaluate(verdicts, truth, groups, [p["id"] for p in policies], thresholds)
+    scored = score_run(out, summary, labels_path, pack_path)
+    evaluation, verdicts, thresholds, policies = scored
     chain_check = verify(out / "audit_chain.jsonl")
     chain = {"ok": chain_check.ok, "entries": chain_check.entries, "head": chain_check.head,
              "first_bad_seq": chain_check.first_bad_seq, "reason": chain_check.reason}  # fmt: skip
@@ -79,6 +67,27 @@ def run_end_to_end(
                          invariants=invariants)  # fmt: skip
     (out / "report.html").write_text(render(report), encoding="utf-8")
     return metrics
+
+
+def score_run(
+    out: Path, summary: dict[str, Any], labels_path: Path, pack_path: Path
+) -> tuple[dict[str, Any], list[CallVerdict], dict[str, Thresholds], list[dict[str, str]]]:
+    """Score one audit run against its labels: (evaluation, verdicts, thresholds, policies)."""
+    labels = {label.call_id: label for label in read_labels(labels_path)}
+    truth = {cid: label.violated for cid, label in labels.items()}
+    groups = {cid: "held-out" if label.family in HELD_OUT else "in-distribution"
+              for cid, label in labels.items()}  # fmt: skip
+    thresholds = {pid: Thresholds.model_validate(t) for pid, t in summary["thresholds"].items()}
+    # The store may hold verdicts from earlier runs: score only this engine's verdicts.
+    engine = summary["engine_version"]
+    verdicts = [v for v in _read_verdicts(out / "verdicts.jsonl")
+                if v.call_id in truth and v.engine_version == engine]  # fmt: skip
+    pack = load_pack(pack_path)
+    policies = [{"id": p.id, "name": p.name, "severity": p.severity.value,
+                 "kind": type(p).__name__.removesuffix("Policy")}
+                for p in sorted(pack.values(), key=lambda p: p.id)]  # fmt: skip
+    evaluation = evaluate(verdicts, truth, groups, [p["id"] for p in policies], thresholds)
+    return evaluation, verdicts, thresholds, policies
 
 
 def _read_verdicts(path: Path) -> list[CallVerdict]:

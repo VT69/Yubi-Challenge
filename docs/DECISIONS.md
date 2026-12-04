@@ -71,6 +71,7 @@ DEC-07, **Tasks affected**. Where task numbers are not fixed yet, the component 
 | DEC-61 | accepted (Vaibhav) | S10: Wilson 95% lower bound of caught recall on family D >= `held_out_recall_floor` = 1 − 2·alpha |
 | DEC-62 | accepted (delegated) | Tier 1: a comma also ends a negator's reach; benign cues unchanged (amends DEC-52) |
 | DEC-63 | accepted (delegated) | Metamorphic claims: deterministic profile always; verdict where normalization guarantees it; Tier 2 flips measured |
+| DEC-64 | accepted (delegated) | `argus bench`: one invocation measures everything (latency inline, throughput per worker count, detection, mock-judge escalation, window ECE); no psutil |
 
 ---
 
@@ -1154,3 +1155,38 @@ pay right now" lifted POL-05 to 1.0, a VIOLATION through its degenerate band
 **Follow-ups.** A punctuation-stripped classifier view plus retraining, and a non-degenerate
 POL-05 band, would remove these flips (DEC-55 option C is the related lever).
 **Tasks affected.** tests/metamorphic; README/SUBMISSION limitations.
+
+## DEC-64 — How `argus bench` measures (T16)
+
+**Decision.**
+- **One invocation, fresh data.** Every number in bench.json / BENCHMARKS.md is measured in
+  that run (seed 3700, 2,000 A–D calls by default; calibration sets at seed + 10 / + 20, all in
+  the DEC-22 evaluation range). Scratch runs live in a temporary folder inside `out` that is
+  removed afterwards.
+- **Latency** is measured on the inline engine (workers = 0): one process, so the numbers are
+  engine cost, not time spent waiting for a CPU. One discarded warm-up run, then 5 runs of 500
+  calls; per stage, the median and IQR (numpy linear quantiles) of each run's nearest-rank
+  p50/p95/p99. Stages are the cascade's: rules (Tier 0 + Tier 1 together, they run as one
+  pass), classifier (Tier 2), judge (Tier 3, only when enabled) and the whole call. Timers use
+  `perf_counter_ns`.
+- **Throughput** is the steady-state calls/s that `audit_file` already reports: the full
+  pipeline including SQLite and the audit chain, excluding pool start-up and model loading.
+  1, 2, 4 and 8 workers, 3 runs of 1,000 calls each. Worker counts above the logical core count
+  are kept and labelled: they show contention honestly instead of hiding it.
+- **Detection** scores one run with the default worker count, exactly like `argus run`
+  (`runner.score_run`, shared). **Operations**: the NEEDS_REVIEW rate from that run; the LLM
+  escalation rate from a second run of the same data with the mock judge, counted as judge
+  requests per call (each request is an LLM call, which is what costs money). The judge can
+  never clear a call, so "calls where it added a finding" is reported separately.
+- **Calibration**: window-level ECE (15 bins) and reliability bins per head, on fresh
+  labelled calls from A–C and from held-out D; reliability diagrams as standalone SVG files
+  (`out/bench_figures/`), drawn by the same SVG code as the report.
+- **Environment** without psutil (not pre-approved): CPU model and RAM from /proc on Linux,
+  else "unknown"; commit from ARGUS_COMMIT or a read of .git (no git process).
+- The end-to-end CLI test of `bench` is marked `slow` (≈15 s of process-pool start-ups) to keep
+  `make test` under 90 s; aggregation and Markdown have fast unit tests.
+**Why.** Separating engine latency (inline) from throughput (pool) answers two different
+questions without either polluting the other. Medians across repeats with IQR show run-to-run
+noise instead of reporting one lucky run.
+**Tasks affected.** benchmark.py, environment.py, sinks/bench_markdown.py, sinks/svg.py,
+classifier/thresholds.py (`reliability`), runner.py (`score_run`), engine timers.

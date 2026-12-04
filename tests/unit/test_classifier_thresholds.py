@@ -11,6 +11,7 @@ from argus.detectors.classifier.thresholds import (
     conformal_tau_low,
     expected_calibration_error,
     precision_tau_high,
+    reliability,
 )
 from argus.errors import TrainingError
 
@@ -103,3 +104,14 @@ def test_ece_known_values() -> None:
     )
     with pytest.raises(ValueError, match="length"):
         expected_calibration_error([0.5], [])
+
+
+def test_reliability_bins_are_the_terms_of_the_ece() -> None:
+    probabilities, labels = [0.05, 0.1, 0.95, 1.0, 0.5], [0, 1, 1, 1, 0]
+    bins = reliability(probabilities, labels, bins=10)
+    assert [(b.low, b.count) for b in bins] == [(0.0, 1), (0.1, 1), (0.5, 1), (0.9, 2)]
+    assert bins[-1].mean_confidence == pytest.approx(0.975) and bins[-1].positive_rate == 1.0
+    expected = sum(abs(b.positive_rate - b.mean_confidence) * b.count for b in bins) / 5
+    assert expected_calibration_error(probabilities, labels, bins=10) == pytest.approx(expected)
+    with pytest.raises(ValueError, match="differ in length"):
+        reliability([0.1], [])

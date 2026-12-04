@@ -7,11 +7,13 @@
   is still precise enough. Scanning calibration scores from the top down, every band
   {score >= t} must have precision >= the floor; tau_high is the lowest t reached before the
   first band that falls short. The review budget is then a reported target, not a cap.
-- `expected_calibration_error`: 15 equal-width bins, weighted |accuracy - confidence|.
+- `reliability` / `expected_calibration_error`: 15 equal-width bins, weighted
+  |accuracy - confidence|.
 """
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from argus.errors import TrainingError
 
@@ -54,18 +56,36 @@ def precision_tau_high(
     return tau_high
 
 
-def expected_calibration_error(
+@dataclass(frozen=True, slots=True)
+class ReliabilityBin:
+    """One equal-width confidence bin: what the scores claimed vs how often they were right."""
+
+    low: float
+    high: float
+    count: int
+    mean_confidence: float
+    positive_rate: float
+
+
+def reliability(
     probabilities: Sequence[float], labels: Sequence[int], bins: int = 15
-) -> float:
+) -> list[ReliabilityBin]:
+    """Non-empty bins of a reliability diagram (the last bin includes 1.0)."""
     if len(probabilities) != len(labels):
         raise ValueError("probabilities and labels differ in length")
-    if not probabilities:
-        return 0.0
     totals = [[0, 0.0, 0] for _ in range(bins)]  # count, sum of confidence, positives
     for p, y in zip(probabilities, labels, strict=True):
         index = min(int(p * bins), bins - 1)
         totals[index][0] += 1
         totals[index][1] += p
         totals[index][2] += y
+    return [ReliabilityBin(i / bins, (i + 1) / bins, int(count), conf / count, pos / count)
+            for i, (count, conf, pos) in enumerate(totals) if count]  # fmt: skip
+
+
+def expected_calibration_error(
+    probabilities: Sequence[float], labels: Sequence[int], bins: int = 15
+) -> float:
     n = len(probabilities)
-    return sum(abs(pos / count - conf / count) * count / n for count, conf, pos in totals if count)
+    return sum(abs(b.positive_rate - b.mean_confidence) * b.count / n
+               for b in reliability(probabilities, labels, bins))  # fmt: skip
