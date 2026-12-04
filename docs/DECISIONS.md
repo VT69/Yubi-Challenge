@@ -72,6 +72,7 @@ DEC-07, **Tasks affected**. Where task numbers are not fixed yet, the component 
 | DEC-62 | accepted (delegated) | Tier 1: a comma also ends a negator's reach; benign cues unchanged (amends DEC-52) |
 | DEC-63 | accepted (delegated) | Metamorphic claims: deterministic profile always; verdict where normalization guarantees it; Tier 2 flips measured |
 | DEC-64 | accepted (delegated) | `argus bench`: one invocation measures everything (latency inline, throughput per worker count, detection, mock-judge escalation, window ECE); no psutil |
+| DEC-65 | accepted (delegated) | In-call guard: persistent temporal monitors fed per turn, prefix re-scan for Tier 1 and stateless Tier 0, block CRITICAL only, stream must equal post-call Tier 0-1 findings |
 
 ---
 
@@ -1190,3 +1191,32 @@ questions without either polluting the other. Medians across repeats with IQR sh
 noise instead of reporting one lucky run.
 **Tasks affected.** benchmark.py, environment.py, sinks/bench_markdown.py, sinks/svg.py,
 classifier/thresholds.py (`reliability`), runner.py (`score_run`), engine timers.
+
+## DEC-65 — In-call guard (T17)
+
+**Decision.**
+- **Same monitors.** `TemporalRule.stream()` returns one monitor for one call plus the shared
+  violation → finding mapping. Post-call `detect` is that stream fed the whole call at once;
+  the guard creates one stream per temporal/hybrid policy per call and feeds only the current
+  turn's events. A test checks there is exactly one stream per policy per call.
+- **Prefix re-scan for the rest.** Normalization, Tier 1 and the stateless Tier 0 rules
+  (metadata, amounts, review triggers) run on the call so far; only findings not reported on an
+  earlier turn count (multiset diff on policy, tier, kind, message, span). Cost grows with call
+  length, but stays a few ms for normal calls (measured below).
+- **When to block** (agent turns only, before TTS): a new finding *on this turn* from a
+  CRITICAL policy that is a violation, a review trigger, an error, or a lexical hit with score
+  ≥ 0.5 (benign context scores × 0.25, so it never blocks). A CRITICAL call-level violation
+  (calling window, consent/DNC) blocks every agent turn: the call should not be happening.
+  HIGH/MEDIUM findings are flagged for the audit, not blocked. The guard is stricter than the
+  auditor on purpose: replacing an utterance is cheap and reversible, a threat heard is not.
+- **Replacement** is one fixed safe utterance. The replay shows redacted text only.
+- **Out of the gate:** Tier 2 and the judge (post-call only), and end-of-call outcomes (missed
+  deadlines, missing disclosure), which are reported at `finish()` but cannot be blocked.
+- **Correctness check:** the stream's findings must equal the post-call Tier 0–1 findings of
+  the original call. Measured on all 200 sample calls: 0 mismatches (slow test); 20 of them in
+  the fast suite. Mutation-checked (dropping `finish`, re-feeding old events).
+**Measured (200 sample calls, this container).** Agent-turn guard latency p50 1.7 ms, p95
+3.9 ms, max 12.2 ms against a 50 ms budget.
+**Why.** Sharing the monitor code is what makes "the same monitors run in-call" true rather
+than a second implementation that can drift; the agreement test is the proof.
+**Tasks affected.** policies/rules/temporal_rule.py, engine/guard.py, cli `guard-replay`.

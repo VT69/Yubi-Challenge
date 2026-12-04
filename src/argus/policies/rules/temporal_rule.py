@@ -12,7 +12,13 @@ violation into a finding. Final or not is decided by the *evidence*, never by th
 
 So INV-08 after `event.transfer_requested` is final and after `signal.hardship_cue` is review
 (DEC-36), with no special case in code.
+
+`stream()` hands out one monitor for one call, to be fed turn by turn. Post-call `detect` is
+that same stream fed the whole call at once, so the in-call guard (T17) and the audit share one
+code path: the monitor instance and the violation -> finding mapping (DEC-65).
 """
+
+from collections.abc import Iterable
 
 from argus.domain.enums import FindingKind
 from argus.domain.models import Finding
@@ -32,7 +38,6 @@ from argus.policies.temporal import (
     MonitorViolation,
     Reason,
     monitor_factory,
-    run_monitor,
 )
 
 type MonitoredPolicy = (
@@ -51,9 +56,13 @@ class TemporalRule(Rule):
         self._factory: MonitorFactory = factory
         self._text_is_final = isinstance(policy, AbsencePolicy) and policy.final_on_text
 
+    def stream(self) -> "TemporalStream":
+        """A fresh monitor for one call, fed in order with `step` and closed with `finish`."""
+        return TemporalStream(self)
+
     def detect(self, call: NormalizedCall, ctx: DetectionContext) -> list[Finding]:
-        stream = extract_events(call, ctx.signals)
-        findings = [self._to_finding(call, v) for v in run_monitor(self._factory(), stream)]
+        stream = self.stream()
+        findings = stream.step(call, extract_events(call, ctx.signals)) + stream.finish(call)
         return findings + self.review_trigger_findings(call, ctx.signals)
 
     def _final(self, event: MonitorEvent) -> bool:
@@ -70,3 +79,18 @@ class TemporalRule(Rule):
         if violation.reason is Reason.NO_RESPONSE:
             message += " was not answered in time"
         return self.finding(kind, event_span(call, event), message)
+
+
+class TemporalStream:
+    """One call's monitor for one policy. `step` may be called once per turn (in-call) or once
+    with the whole stream (post-call); the monitor raises if events arrive out of order."""
+
+    def __init__(self, rule: TemporalRule) -> None:
+        self._rule = rule
+        self._monitor = rule._factory()
+
+    def step(self, call: NormalizedCall, events: Iterable[MonitorEvent]) -> list[Finding]:
+        return [self._rule._to_finding(call, v) for e in events for v in self._monitor.step(e)]
+
+    def finish(self, call: NormalizedCall) -> list[Finding]:
+        return [self._rule._to_finding(call, v) for v in self._monitor.finish()]

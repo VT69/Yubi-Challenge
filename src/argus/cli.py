@@ -3,6 +3,7 @@
 This module is the composition root: the only place that wires concrete adapters together.
 """
 
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
@@ -236,6 +237,84 @@ def bench(
                f"throughput {rates}")  # fmt: skip
     typer.echo(f"wrote {out}/bench.json and {out}/BENCHMARKS.md "
                f"in {time.perf_counter() - started:.1f}s")  # fmt: skip
+
+
+@app.command("guard-replay")
+def guard_replay(
+    input_path: Annotated[Path, typer.Option("--input", help="Calls JSONL.")],
+    call_id: Annotated[str, typer.Option("--call-id", help="The call to replay.")],
+    speed: Annotated[
+        float, typer.Option("--speed", min=0.0, help="Replay speed vs real time; 0 = no waiting.")
+    ] = 0.0,
+    budget_ms: Annotated[float, typer.Option("--budget-ms", min=0.0)] = 50.0,
+    policies: PolicyPath = DEFAULT_PACK,
+    models: Annotated[Path, typer.Option("--models", help="Trained Tier 2 artifacts.")] = Path(
+        "models"
+    ),
+) -> None:
+    """Replay one call turn by turn through the in-call guard (Tiers 0-1 before each agent
+    turn), then audit it post-call and check that both found the same Tier 0-1 findings."""
+    import asyncio
+    import time
+
+    from argus.domain.models import CallRecord
+    from argus.engine.build import open_engine
+    from argus.engine.guard import InCallGuard, finding_key, streamed_part
+    from argus.engine.stages import EngineConfig
+    from argus.normalize.timezone import resolve_zones
+    from argus.state.frequency import InMemoryFrequencyStore, contact_counts
+
+    records = []
+    with input_path.open(encoding="utf-8") as handle:
+        for line in handle:
+            if line.strip():
+                records.append(CallRecord.model_validate_json(line))
+    target = next((r for r in records if r.call_id == call_id), None)
+    if target is None:
+        typer.echo(f"argus guard-replay: {call_id} not in {input_path}", err=True)
+        raise typer.Exit(code=1)
+    with open_engine(EngineConfig(policies, models), 0) as engine:
+        # Contact counts as the audit would have them: this borrower's calls in the file so far.
+        store = InMemoryFrequencyStore()
+        for record in records[: records.index(target) + 1]:
+            store.register(record.borrower_id, record.call_id, record.started_at)
+        zones = resolve_zones(target.customer_tz, engine.detectors.candidate_zones).keys
+        contacts = contact_counts(store, target.borrower_id, target.call_id,
+                                  target.started_at, zones)  # fmt: skip
+        replay = InCallGuard(engine.detectors, budget_ms).replay(target, contacts)
+        verdict = asyncio.run(engine.cascade.evaluate(target, contacts))
+    clock = 0
+    for turn in replay.turns:
+        if speed > 0:
+            time.sleep(max(0, turn.start_ms - clock) / 1000 / speed)
+            clock = turn.start_ms
+        action = "BLOCKED" if turn.blocked else "spoken " if turn.speaker == "agent" else "heard  "
+        typer.echo(f"t={turn.start_ms / 1000:7.1f}s  {turn.speaker:8} {action} "
+                   f"{turn.latency_ms:6.2f} ms  {_short(turn.original)}")  # fmt: skip
+        if turn.blocked:
+            typer.echo(f"{'':38}-> {_short(turn.spoken)}")
+            for reason in turn.reasons:
+                typer.echo(f"{'':38}   because {reason}")
+        noted = sorted({f"{f.policy_id} {f.severity.value}" for f in turn.findings
+                        if f.kind.value in {"violation", "review"}})  # fmt: skip
+        if noted and not turn.blocked:
+            typer.echo(f"{'':38}   flagged for the audit: {', '.join(noted)}")
+    for finding in replay.end_of_call:
+        typer.echo(f"end of call: {finding.policy_id} {finding.kind.value}: {finding.message}")
+    stats = replay.latency_summary()
+    typer.echo(f"guard latency over {stats['agent_turns']} agent turns: p50 {stats['p50_ms']} ms, "
+               f"p95 {stats['p95_ms']} ms, max {stats['max_ms']} ms (budget {budget_ms:g} ms, "
+               f"{stats['over_budget']} over)")  # fmt: skip
+    streamed = Counter(finding_key(f) for f in replay.findings)
+    agree = streamed == streamed_part(verdict.findings)
+    typer.echo(f"blocked turns {replay.blocked_turns}; post-call verdict {verdict.verdict.value}; "
+               f"stream and post-call Tier 0-1 findings agree: {agree}")  # fmt: skip
+    if not agree:
+        raise typer.Exit(code=1)
+
+
+def _short(text: str, width: int = 90) -> str:
+    return text if len(text) <= width else text[: width - 3] + "..."
 
 
 @app.command()
