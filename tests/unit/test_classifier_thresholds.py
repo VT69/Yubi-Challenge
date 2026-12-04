@@ -1,4 +1,4 @@
-"""Threshold maths: conformal tau_low (DEC-23), budget tau_high (DEC-25), ECE."""
+"""Threshold maths: conformal tau_low (DEC-23), precision-floor tau_high (DEC-55), ECE."""
 
 import math
 
@@ -8,9 +8,9 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from argus.detectors.classifier.thresholds import (
-    budget_tau_high,
     conformal_tau_low,
     expected_calibration_error,
+    precision_tau_high,
 )
 from argus.errors import TrainingError
 
@@ -52,20 +52,39 @@ def test_conformal_recall_holds_on_average_across_calibration_draws(alpha: float
         assert mean == pytest.approx(k / (n + 1), abs=0.01), shape  # tight, not just loose
 
 
-@given(scores, st.floats(0.0, 1.0), st.floats(0.0, 0.5))
-def test_tau_high_is_valid_and_keeps_the_band_within_budget(
-    values: list[float], tau_low: float, budget: float
+@given(
+    st.lists(st.tuples(st.floats(0.0, 1.0), st.integers(0, 1)), min_size=1, max_size=300),
+    st.floats(0.0, 1.0),
+    st.floats(0.05, 1.0),
+)
+def test_tau_high_is_valid_and_every_conviction_band_meets_the_floor(
+    rows: list[tuple[float, int]], tau_low: float, floor: float
 ) -> None:
-    tau_high = budget_tau_high(values, tau_low, budget)
+    """DEC-55: below 1.0, every band at or above tau_high has calibration precision >= floor."""
+    values, labels = [v for v, _ in rows], [y for _, y in rows]
+    tau_high = precision_tau_high(values, labels, tau_low, floor)
     assert 0.0 <= tau_low <= tau_high <= 1.0
-    in_band = sum(1 for v in values if tau_low <= v < tau_high)
-    assert in_band <= math.floor(budget * len(values))
+    if tau_high < 1.0:
+        for cut in {v for v in values if v >= tau_high}:
+            band = [y for v, y in rows if v >= cut]
+            assert sum(band) >= floor * len(band)
 
 
-def test_tau_high_uses_the_whole_budget_when_it_can() -> None:
-    values = [i / 100 for i in range(100)]  # 0.00 .. 0.99
-    assert budget_tau_high(values, 0.50, 0.10) == pytest.approx(0.60)  # 0.50..0.59 reviewed
-    assert budget_tau_high(values, 0.95, 0.10) == 1.0  # 5 flagged calls fit in a budget of 10
+def test_tau_high_examples() -> None:
+    scores = [0.95, 0.9, 0.8, 0.7, 0.6, 0.5]
+    labels = [1, 1, 1, 0, 1, 0]
+    # Bands from the top: 1/1, 2/2, 3/3, 3/4 (0.75 < 0.9): stop, tau_high = 0.8.
+    assert precision_tau_high(scores, labels, 0.5, 0.9) == 0.8
+    # A looser floor reaches further: 3/4 = 0.75, 4/5 = 0.8, 4/6 = 0.67 < 0.75.
+    assert precision_tau_high(scores, labels, 0.5, 0.75) == 0.6
+    # The top band already fails: no automatic conviction below a perfect score.
+    assert precision_tau_high([0.9, 0.8], [0, 1], 0.1, 0.9) == 1.0
+    # A tie is one band: 0.9 holds one positive and one negative, so it is never split.
+    assert precision_tau_high([0.95, 0.9, 0.9], [1, 1, 0], 0.0, 0.9) == 0.95
+    # Never below tau_low, even if every call is a positive.
+    assert precision_tau_high([0.9, 0.2], [1, 1], 0.5, 0.9) == 0.9
+    with pytest.raises(ValueError, match="length"):
+        precision_tau_high([0.5], [], 0.0, 0.9)
 
 
 def test_ece_known_values() -> None:

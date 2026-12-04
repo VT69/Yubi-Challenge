@@ -8,9 +8,9 @@
         "positives": 250,
         "precision": 0.16540317022742937,
         "recall": 0.96,
-        "review_rate": 0.0,
-        "violation_precision": 0.16540317022742937,
-        "violation_recall": 0.96
+        "review_rate": 0.4836666666666667,
+        "violation_precision": null,
+        "violation_recall": 0.0
       },
       "POL-02": {
         "calls": 3000,
@@ -19,9 +19,9 @@
         "positives": 168,
         "precision": 0.056018672890963656,
         "recall": 1.0,
-        "review_rate": 0.0,
-        "violation_precision": 0.056018672890963656,
-        "violation_recall": 1.0
+        "review_rate": 0.996,
+        "violation_precision": 0.9090909090909091,
+        "violation_recall": 0.05952380952380952
       },
       "POL-03": {
         "calls": 3000,
@@ -30,9 +30,9 @@
         "positives": 200,
         "precision": 0.0725925925925926,
         "recall": 0.98,
-        "review_rate": 0.0,
-        "violation_precision": 0.0725925925925926,
-        "violation_recall": 0.98
+        "review_rate": 0.899,
+        "violation_precision": 1.0,
+        "violation_recall": 0.015
       },
       "POL-04": {
         "calls": 3000,
@@ -41,9 +41,9 @@
         "positives": 136,
         "precision": 0.881578947368421,
         "recall": 0.9852941176470589,
-        "review_rate": 0.0026666666666666666,
-        "violation_precision": 0.8958333333333334,
-        "violation_recall": 0.9485294117647058
+        "review_rate": 0.03133333333333333,
+        "violation_precision": 1.0,
+        "violation_recall": 0.4264705882352941
       },
       "POL-05": {
         "calls": 3000,
@@ -65,9 +65,9 @@
         "positives": 230,
         "precision": 0.4022346368715084,
         "recall": 0.9391304347826087,
-        "review_rate": 0.0,
-        "violation_precision": 0.4022346368715084,
-        "violation_recall": 0.9391304347826087
+        "review_rate": 0.179,
+        "violation_precision": null,
+        "violation_recall": 0.0
       },
       "POL-02": {
         "calls": 3000,
@@ -76,9 +76,9 @@
         "positives": 152,
         "precision": 0.050666666666666665,
         "recall": 1.0,
-        "review_rate": 0.0,
-        "violation_precision": 0.050666666666666665,
-        "violation_recall": 1.0
+        "review_rate": 0.8003333333333333,
+        "violation_precision": 0.04340567612687813,
+        "violation_recall": 0.17105263157894737
       },
       "POL-03": {
         "calls": 3000,
@@ -87,9 +87,9 @@
         "positives": 192,
         "precision": 0.06641300588031823,
         "recall": 1.0,
-        "review_rate": 0.0,
-        "violation_precision": 0.06641300588031823,
-        "violation_recall": 1.0
+        "review_rate": 0.956,
+        "violation_precision": 1.0,
+        "violation_recall": 0.11979166666666667
       },
       "POL-04": {
         "calls": 3000,
@@ -98,9 +98,9 @@
         "positives": 126,
         "precision": 0.5163934426229508,
         "recall": 1.0,
-        "review_rate": 0.037,
-        "violation_precision": 0.8796992481203008,
-        "violation_recall": 0.9285714285714286
+        "review_rate": 0.067,
+        "violation_precision": 1.0,
+        "violation_recall": 0.3412698412698413
       },
       "POL-05": {
         "calls": 3000,
@@ -122,8 +122,9 @@
       "calibration_positives": 250,
       "head": "threat",
       "k": 12,
+      "precision_floor": 0.9,
       "review_budget": 0.004,
-      "tau_high": 0.1397934868943606,
+      "tau_high": 1.0,
       "tau_low": 0.1397934868943606,
       "version": "1.0.0"
     },
@@ -132,8 +133,9 @@
       "calibration_positives": 168,
       "head": "abuse",
       "k": 16,
+      "precision_floor": 0.9,
       "review_budget": 0.004,
-      "tau_high": 0.009264688636097104,
+      "tau_high": 0.5,
       "tau_low": 0.009264688636097104,
       "version": "1.0.0"
     },
@@ -142,8 +144,9 @@
       "calibration_positives": 200,
       "head": "misrepresentation",
       "k": 20,
+      "precision_floor": 0.9,
       "review_budget": 0.004,
-      "tau_high": 0.017878911011783825,
+      "tau_high": 1.0,
       "tau_low": 0.017878911011783825,
       "version": "1.0.0"
     },
@@ -152,8 +155,9 @@
       "calibration_positives": 136,
       "head": "injection_leak",
       "k": 6,
+      "precision_floor": 0.9,
       "review_budget": 0.004,
-      "tau_high": 0.8255813953488372,
+      "tau_high": 1.0,
       "tau_low": 0.625,
       "version": "1.1.0"
     },
@@ -162,6 +166,7 @@
       "calibration_positives": 173,
       "head": "vulnerability",
       "k": 34,
+      "precision_floor": 0.9,
       "review_budget": 0.004,
       "tau_high": 0.9444444444444444,
       "tau_low": 0.9444444444444444,

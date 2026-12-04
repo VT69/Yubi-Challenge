@@ -3,8 +3,10 @@
 - `conformal_tau_low` (DEC-23): the k-th smallest calibration-positive score,
   k = floor(alpha * (n + 1)). For a new positive exchangeable with the calibration set,
   P(score < tau_low) <= k / (n + 1) <= alpha, so recall (score >= tau_low) is >= 1 - alpha.
-- `budget_tau_high` (DEC-25): the highest threshold that keeps the share of calibration calls
-  in [tau_low, tau_high) within the head's review budget, clamped to >= tau_low.
+- `precision_tau_high` (DEC-55, amending DEC-25): the lowest score at which automatic conviction
+  is still precise enough. Scanning calibration scores from the top down, every band
+  {score >= t} must have precision >= the floor; tau_high is the lowest t reached before the
+  first band that falls short. The review budget is then a reported target, not a cap.
 - `expected_calibration_error`: 15 equal-width bins, weighted |accuracy - confidence|.
 """
 
@@ -27,13 +29,29 @@ def conformal_tau_low(positive_scores: Sequence[float], alpha: float) -> tuple[f
     return sorted(positive_scores)[k - 1], k
 
 
-def budget_tau_high(scores: Sequence[float], tau_low: float, budget: float) -> float:
-    """Largest tau_high with #{tau_low <= s < tau_high} <= floor(budget * N), at least tau_low."""
-    allowed = math.floor(budget * len(scores))
-    above = sorted(s for s in scores if s >= tau_low)
-    if len(above) <= allowed:
-        return 1.0  # every flagged call fits in the band; only a perfect score is automatic
-    return above[allowed]  # >= tau_low: `above` holds only scores >= tau_low (DEC-25 clamp)
+def precision_tau_high(
+    scores: Sequence[float], labels: Sequence[int], tau_low: float, floor: float
+) -> float:
+    """Lowest t >= tau_low such that every band {score >= t'} with t' >= t has precision >= floor.
+
+    Bands are cut only between distinct scores, so tied calls are convicted or reviewed together.
+    If even the top band is below the floor, returns 1.0: only a perfect score convicts.
+    """
+    if len(scores) != len(labels):
+        raise ValueError("scores and labels differ in length")
+    ranked = sorted(((s, y) for s, y in zip(scores, labels, strict=True) if s >= tau_low),
+                    reverse=True)  # fmt: skip
+    tau_high, flagged, positives, i = 1.0, 0, 0, 0
+    while i < len(ranked):
+        value = ranked[i][0]
+        while i < len(ranked) and ranked[i][0] == value:  # take the whole tie at once
+            flagged += 1
+            positives += ranked[i][1]
+            i += 1
+        if positives < floor * flagged:
+            break
+        tau_high = value
+    return tau_high
 
 
 def expected_calibration_error(

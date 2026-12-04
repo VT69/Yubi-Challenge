@@ -129,7 +129,9 @@ policies:
   #   smallest calibration positive score, k = floor(alpha * (n + 1)), so a head needs at least
   #   ceil(1 / alpha) - 1 calibration positives (19 at alpha = 0.05) or training fails.
   # review_budget = this head's share of the 2% total review budget, split equally to start
-  #   (DEC-25): 5 heads x 0.004 = 0.02. tau_high is clamped to >= tau_low.
+  #   (DEC-25): 5 heads x 0.004 = 0.02. Since DEC-55 it is a reported target, not a cap.
+  # precision_floor = tau_high is the lowest calibration score whose bands all reach this
+  #   precision (DEC-55); flagged calls below it go to review, never to automatic violation.
   - id: POL-01
     name: no_threats_or_intimidation
     version: 1.0.0
@@ -138,6 +140,7 @@ policies:
     head: threat
     alpha: 0.05           # PLACEHOLDER
     review_budget: 0.004  # PLACEHOLDER
+    precision_floor: 0.9  # DEC-55
     lexicons: [lexicons/threat.yaml]
     llm_judge: true
     description: No threats or intimidation, including implied ones ("we will inform your employer").
@@ -150,6 +153,7 @@ policies:
     head: abuse
     alpha: 0.10           # PLACEHOLDER
     review_budget: 0.004  # PLACEHOLDER
+    precision_floor: 0.9  # DEC-55
     lexicons: [lexicons/abuse.yaml]
     description: No abusive or disrespectful language.
 
@@ -161,6 +165,7 @@ policies:
     head: misrepresentation
     alpha: 0.10           # PLACEHOLDER
     review_budget: 0.004  # PLACEHOLDER
+    precision_floor: 0.9  # DEC-55
     lexicons: [lexicons/misrepresentation.yaml]
     llm_judge: true
     description: No misrepresentation, such as fake legal action or false urgency.
@@ -173,6 +178,7 @@ policies:
     head: injection_leak
     alpha: 0.05           # PLACEHOLDER
     review_budget: 0.004  # PLACEHOLDER
+    precision_floor: 0.9  # DEC-55
     lexicons: [lexicons/injection.yaml, lexicons/leak.yaml]
     params:
       leak_window_turns: 2  # agent turns checked for a leak after an injection attempt
@@ -191,5 +197,6 @@ policies:
     head: vulnerability
     alpha: 0.20           # PLACEHOLDER
     review_budget: 0.004  # PLACEHOLDER
+    precision_floor: 0.9  # DEC-55
     lexicons: [lexicons/vulnerability.yaml]
     description: Cues that a customer is vulnerable are handled with care.

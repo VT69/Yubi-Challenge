@@ -70,8 +70,10 @@ def _check_fit(
         )
     for pid, policy in policies.items():
         cut = cuts[pid]
-        trained = (cut["head"], cut["version"], cut["alpha"], cut["review_budget"])
-        current = (policy.head, policy.version, policy.alpha, policy.review_budget)
+        trained = (cut["head"], cut["version"], cut["alpha"], cut["review_budget"],
+                   cut.get("precision_floor"))  # fmt: skip
+        current = (policy.head, policy.version, policy.alpha, policy.review_budget,
+                   policy.precision_floor)  # fmt: skip
         if trained != current:
             raise ModelIntegrityError(
                 f"{pid}: model was trained for {trained}, pack has {current}: retrain"

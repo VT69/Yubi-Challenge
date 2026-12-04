@@ -4,8 +4,11 @@ Protocols are added here by the task that first needs each one (CallSource, Freq
 repositories, the LLM provider), so no interface is fixed before something uses it.
 """
 
+from collections.abc import Iterator
 from datetime import datetime
 from typing import Protocol
+
+from argus.domain.models import CallVerdict, DeadLetter, IngestItem
 
 
 class FrequencyStore(Protocol):
@@ -26,3 +29,25 @@ class FrequencyStore(Protocol):
         """Calls to `borrower_id` starting in [start, end) that come before (started_at,
         call_id) in (started_at, call_id) order. The call itself is never counted."""
         ...
+
+
+class CallSource(Protocol):
+    """Where calls come from (ARCHITECTURE §6). A source yields batches in a fixed order; the
+    engine sorts each batch by (started_at, call_id) before routing it (DEC-29), so batch
+    boundaries must not depend on timing."""
+
+    def batches(self) -> Iterator[list[IngestItem]]: ...
+
+
+class VerdictSink(Protocol):
+    """Verdict storage, idempotent on (call_id, input_hash, engine_version) (DEC-30)."""
+
+    def put(self, verdict: CallVerdict) -> bool:
+        """Store the verdict. Returns False, changing nothing, if its key is already stored."""
+        ...
+
+    def get(self, call_id: str, input_hash: str, engine_version: str) -> CallVerdict | None: ...
+
+
+class DeadLetterSink(Protocol):
+    def put(self, letter: DeadLetter) -> None: ...

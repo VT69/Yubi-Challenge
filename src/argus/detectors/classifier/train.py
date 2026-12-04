@@ -8,7 +8,7 @@ Steps, per semantic policy:
    random_state).
 2. Calibrate it on the calibration windows with isotonic regression. The pinned scikit-learn
    (1.9) no longer accepts `cv="prefit"`; the head is wrapped in `FrozenEstimator` instead.
-3. Set tau_low (conformal, DEC-23) and tau_high (review budget, DEC-25) on call-level max scores
+3. Set tau_low (conformal, DEC-23) and tau_high (precision floor, DEC-55) on call-level max scores
    of the calibration calls (DEC-24).
 
 Why the conformal bound survives calibrating on the same data: isotonic calibration is a
@@ -29,9 +29,9 @@ from sklearn.linear_model import LogisticRegression
 from argus.detectors.classifier.features import Window, all_windows, as_matrix, new_featurizer
 from argus.detectors.classifier.model import TrainedModel, best_per_call
 from argus.detectors.classifier.thresholds import (
-    budget_tau_high,
     conformal_tau_low,
     expected_calibration_error,
+    precision_tau_high,
 )
 from argus.errors import TrainingError
 from argus.normalize.enrich import NormalizedCall
@@ -57,6 +57,7 @@ class HeadSpec:
     head: str
     alpha: float
     review_budget: float
+    precision_floor: float
 
 
 def _window_labels(windows: Sequence[Window], data: Sequence[LabelledCall], pid: str) -> list[int]:
@@ -102,10 +103,12 @@ def thresholds(model: TrainedModel, calibration: Sequence[LabelledCall],
             tau_low, k = conformal_tau_low(positives, spec.alpha)
         except TrainingError as exc:
             raise TrainingError(f"{spec.policy_id}: {exc}") from exc
-        tau_high = budget_tau_high(per_call, tau_low, spec.review_budget)
+        labels = [int(c.is_positive(spec.policy_id)) for c in calibration]
+        tau_high = precision_tau_high(per_call, labels, tau_low, spec.precision_floor)
         result[spec.policy_id] = {
             "head": spec.head, "version": spec.version, "alpha": spec.alpha,
-            "review_budget": spec.review_budget, "tau_low": tau_low, "tau_high": tau_high,
+            "review_budget": spec.review_budget, "precision_floor": spec.precision_floor,
+            "tau_low": tau_low, "tau_high": tau_high,
             "calibration_positives": len(positives), "k": k,
         }  # fmt: skip
     return result

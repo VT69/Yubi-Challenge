@@ -235,8 +235,9 @@ class ClassifierPolicy(_PolicyBase):
     """A semantic policy scored by a calibrated Tier 2 head (ARCHITECTURE §4.4).
 
     `alpha` is the target miss rate for the conformal lower threshold; `review_budget` is the
-    largest share of calls this head may send to NEEDS_REVIEW. Thresholds are learned from these
-    in training, so every scored policy has a threshold spec (DEC-10).
+    target share of calls this head sends to NEEDS_REVIEW (reported, DEC-55); `precision_floor`
+    is the calibration precision every automatic-conviction band must reach. Thresholds are
+    learned from these in training, so every scored policy has a threshold spec (DEC-10).
     """
 
     tier: ClassVar[Tier] = Tier.CLASSIFIER
@@ -244,6 +245,8 @@ class ClassifierPolicy(_PolicyBase):
     head: SnakeName
     alpha: Fraction
     review_budget: Fraction
+    # DEC-55: tau_high is the lowest score whose bands are all at least this precise.
+    precision_floor: Fraction = 0.9
     lexicons: tuple[LexiconPath, ...] = ()
     llm_judge: StrictBool = False
     params: FreeParams = Field(default_factory=dict)

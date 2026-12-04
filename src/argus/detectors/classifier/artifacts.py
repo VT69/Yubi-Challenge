@@ -72,14 +72,16 @@ def render_card(
         "## Thresholds",
         "",
         "tau_low is split-conformal on calibration positives (k = floor(alpha (n + 1)), DEC-23);"
-        " tau_high keeps the calibration review share within the head's budget (DEC-25).",
+        " tau_high is the lowest score whose bands all reach the precision floor on calibration"
+        " (DEC-55); the review budget is a target, compared with the measured review rate.",
         "",
-        "| Policy | Head | alpha | Budget | Cal. positives | k | tau_low | tau_high |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| Policy | Head | alpha | Budget | Floor | Cal. positives | k | tau_low | tau_high |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for pid, cut in sorted(cuts.items()):
         lines.append(
             f"| {pid} | {cut['head']} | {cut['alpha']} | {cut['review_budget']} | "
+            f"{cut['precision_floor']} | "
             f"{cut['calibration_positives']} | {cut['k']} | {cut['tau_low']:.4f} | "
             f"{cut['tau_high']:.4f} |"
         )

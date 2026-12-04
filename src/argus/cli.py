@@ -108,9 +108,40 @@ def _generator_config(
 
 
 @app.command()
-def audit(out: OutDir = Path("out")) -> None:
-    """Audit a JSONL file of calls."""
-    _not_implemented("audit")
+def audit(
+    input_path: Annotated[Path, typer.Option("--input", help="JSONL file of call records.")] = Path(
+        "data/sample/calls.jsonl"
+    ),
+    workers: Annotated[
+        int, typer.Option("--workers", min=0, help="Partitions and worker processes (0: inline).")
+    ] = 4,
+    out: OutDir = Path("out"),
+    policies: PolicyPath = DEFAULT_PACK,
+    models: Annotated[Path, typer.Option("--models", help="Trained Tier 2 artifacts.")] = Path(
+        "models"
+    ),
+    queue_size: Annotated[int, typer.Option("--queue-size", min=1)] = 64,
+    batch_size: Annotated[int, typer.Option("--batch-size", min=1)] = 10_000,
+) -> None:
+    """Audit a JSONL file of calls: one verdict per call, written to --out."""
+    from argus.engine.audit import AuditSettings, audit_file
+    from argus.errors import ArgusError
+
+    settings = AuditSettings(input_path=input_path, out=out, pack_path=policies,
+                             model_dir=models, workers=workers, queue_size=queue_size,
+                             batch_size=batch_size)  # fmt: skip
+    try:
+        summary = audit_file(settings)
+    except (ArgusError, OSError) as exc:
+        typer.echo(f"argus audit: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    counts = ", ".join(f"{k} {v}" for k, v in summary["verdicts"].items())
+    typer.echo(
+        f"audited {summary['ingested']} calls in {summary['elapsed_s']:.2f}s "
+        f"({summary['calls_per_s']:.1f} calls/s, workers={workers}): {counts}; "
+        f"duplicates {summary['duplicates']}, dead-lettered {summary['dead_lettered']}"
+    )
+    typer.echo(f"wrote {out}/verdicts.jsonl, {out}/dead_letters.jsonl, {out}/audit_summary.json")
 
 
 @app.command()
@@ -183,7 +214,7 @@ def _head_specs(pack: PolicyRegistry) -> "list[HeadSpec]":
     from argus.detectors.classifier.train import HeadSpec
 
     return [
-        HeadSpec(p.id, p.version, p.head, p.alpha, p.review_budget)
+        HeadSpec(p.id, p.version, p.head, p.alpha, p.review_budget, p.precision_floor)
         for p in sorted(pack.values(), key=lambda p: p.id)
         if isinstance(p, ClassifierPolicy)
     ]

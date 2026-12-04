@@ -43,7 +43,7 @@ def loose_pack() -> PolicyRegistry:
 
 SMALL = loose_pack()
 SPECS = [
-    HeadSpec(p.id, p.version, p.head, p.alpha, p.review_budget)
+    HeadSpec(p.id, p.version, p.head, p.alpha, p.review_budget, p.precision_floor)
     for p in sorted(SMALL.values(), key=lambda p: p.id)
     if isinstance(p, ClassifierPolicy)
 ]

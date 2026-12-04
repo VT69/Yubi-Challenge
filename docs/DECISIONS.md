@@ -62,8 +62,9 @@ DEC-07, **Tasks affected**. Where task numbers are not fixed yet, the component 
 | DEC-52 | accepted (delegated) | T09 matching: word boundaries, longest nested hit, clause-bounded benign/negator windows, split-turn hits, derived INV-05/POL-04 triggers |
 | DEC-53 | accepted (delegated) | T09 tuning protocol: lexicons tuned on train families A/B only; C and D reported untouched |
 | DEC-54 | accepted (delegated) | T10 Tier 2 build: agent/context vectorizers, FrozenEstimator isotonic, sha256 before unpickle, pack-fit check |
-| DEC-55 | proposed (needs Vaibhav) | T10: what tau_high does when a head cannot meet its recall target within the review budget |
+| DEC-55 | accepted (Vaibhav, option B) | tau_high = lowest score whose bands all reach a precision floor (0.9); the review budget is a reported target |
 | DEC-56 | accepted (delegated) | T11 LLM judge: raw-text port + one guard, blind real judge, escalate-only finding mapping, raw httpx adapters, in-memory daily budget |
+| DEC-57 | accepted (delegated) | T12 engine: two pooled stages with timeouts, per-partition frequency owners, source batches sorted for DEC-29, in-run duplicate accounting, engine version |
 
 ---
 
@@ -340,6 +341,9 @@ bound and the review budget refer to different quantities.
 **Tasks affected.** Tier 2 training and calibration, the engine's Tier 2 findings.
 
 ## DEC-25 — Review budget
+
+**Amended by DEC-55:** tau_high now comes from a precision floor; the budget is reported, not
+enforced.
 
 **Decision.** The review budget is 2% of calls in total, split equally across classifier heads to
 start (5 heads × 0.004 in `lending_v1.yaml`). `tau_high` is set from the head's budget and clamped
@@ -876,7 +880,7 @@ only by events, which catch them as final violations.
 - **ECE.** Measured per window, 15 bins. On C it is in-sample (isotonic was fitted there), so
   only D's ECE is evidence of calibration. The model card says so.
 
-## DEC-55 — Degenerate thresholds when a head misses its recall target in budget (T10, OPEN)
+## DEC-55 — Degenerate thresholds when a head misses its recall target in budget (T10)
 
 **Observation.** With the binding plan (train A+B, calibrate C, evaluate D), heads POL-01, 02
 and 03 separate family C windows only moderately (window AUC 0.94 / 0.75 / 0.92; training AUC
@@ -896,7 +900,26 @@ similar on D. Wired into the engine as-is, nearly every call would be a VIOLATIO
   A+B+C draws (calibration seeds), hold out D only. Calibration then matches the training
   distribution, and D alone measures the shift.
 **Recommendation.** (B), optionally with (C). Fail closed should mean "send doubt to a human",
-not "convict on a 6%-precision score". Not applied: it changes a binding decision.
+not "convict on a 6%-precision score".
+**Decision (Vaibhav, during T12): option B.** Each `ClassifierPolicy` has `precision_floor`
+(0.9 in `lending_v1.yaml`). Training scans the calibration call scores from the top down, whole
+ties at a time; tau_high is the lowest score reached before the first band {score >= t} whose
+precision falls below the floor. If even the top band fails, tau_high = 1.0 (only a perfect
+score convicts). The review budget stays in the pack as a target, and the model card shows the
+measured review rate next to it. The data plan (DEC-23) is unchanged.
+**Consequence, measured.** The model sha is unchanged; only the thresholds moved:
+
+| Head | tau_high (budget → floor) | Review rate, C | Review rate, D |
+| --- | --- | --- | --- |
+| POL-01 threat | 0.14 → 1.0 | 48% | 18% |
+| POL-02 abuse | 0.009 → 0.5 | 99.6% | 80% |
+| POL-03 misrepresentation | 0.018 → 1.0 | 90% | 96% |
+| POL-04 injection/leak | 0.83 → 1.0 | 3% | 7% |
+| POL-05 vulnerability | 0.94 → 0.94 | 0% | 0% |
+
+On data/sample, 0 of 200 calls PASS, because POL-02's band covers 186 calls. The engine is
+correct; the weak abuse/misrepresentation heads are now visible as review load instead of
+false convictions. Option (C) remains the main lever for reducing that load.
 
 ## DEC-56 — Tier 3 LLM judge (T11)
 
@@ -942,3 +965,49 @@ not "convict on a 6%-precision score". Not applied: it changes a binding decisio
 - **Default.** With `ARGUS_LLM` unset, `judge_from_env` returns None, nothing is escalated, and
   neither httpx nor the HTTP module is imported (a subprocess test pins this).
 - **Routing.** Which calls reach Tier 3 (the uncertain band) is the engine's job (T12).
+
+## DEC-57 — Engine design (T12)
+
+**Decision.**
+- **Work split (as the T12 prompt specified).** One partition owner per partition, as an
+  asyncio task. It owns that partition's `FrequencyStore` (one store per partition: a borrower
+  maps to one partition), registers each call, and computes its contact counts. The CPU tiers
+  run in a `ProcessPoolExecutor` (spawn context, detectors loaded once per process) in two
+  stages, each under its own timeout:
+  1. enrich → Tier 1 → Tier 0. Tier 1 runs first because Tier 0 consumes its signals
+     (INV-04/05/08).
+  2. Tier 2.
+  Tier 3 runs async in the owner, only for scores in [tau_low, tau_high) of policies with
+  `llm_judge: true`.
+- **Failure handling.**
+  - A stage timeout → ERROR findings for every policy the stage covers.
+  - A detector exception → ERROR findings for that tier's policies, and the other tiers still
+    run.
+  - Infrastructure failures (a broken pool, a sink write) propagate to the owner. It retries up
+    to 3 attempts, then dead-letters the call.
+  - A timed-out process cannot be pre-empted; it finishes in the background.
+- **Order (DEC-29).** `CallSource` yields fixed-size batches, and the pipeline sorts each batch
+  by (started_at, call_id) before routing. Batch boundaries depend only on the source, so the
+  verdicts are byte-identical for any worker count (tested for 1 vs 8).
+- **Routing.** blake2b(borrower_id) mod P; one bounded `asyncio.Queue` per partition, so a full
+  queue blocks the producer.
+- **Accounting (S1).** ingested = decided + duplicates + dead-lettered.
+  - A duplicate is an input whose (call_id, input_hash) was already decided earlier *in this
+    run*; the owner's set is complete, because a borrower lives in one partition.
+  - A `put` that finds the key already stored is the owner's own lost ack, or a verdict from an
+    earlier run (a replay): the item counts as decided, and the sink is unchanged.
+  - Dead letters hold the line position, call id and reason, never the transcript (PII).
+- **Engine version** (part of the idempotency key) = code version + pack hash + lexicon content
+  hash + model sha + judge mode. This closes the T09 follow-up on the lexicon hash.
+- **Ports** (`CallSource`, `VerdictSink`, `DeadLetterSink`) live in `domain/ports.py` (DEC-02),
+  with the JSONL source in `ingest/` and in-memory sinks in `sinks/` until T13 (DEC-04).
+- **Partitions = worker processes = `--workers`.** `--workers 0` runs everything inline.
+**Measured (2-core machine).** On data/sample, median of 3 runs: 62.7 / 80.5 / 65.0 calls/s for
+1 / 2 / 4 workers. The CPU cost is about 11.4 ms per call (rules 2.7 ms, Tier 2 8.7 ms), so 2
+workers use both cores. 4 workers add contention on 2 cores, and the 200-call sample is short
+enough that start-up and the last few calls weigh on the figure. 80 calls/s is about 7M
+calls/day, 70× the 100k target.
+**Follow-ups.**
+- Tier 2 scores one call per pool round trip; batching per partition would amortize the
+  TF-IDF transform.
+- The judge budget is per process.

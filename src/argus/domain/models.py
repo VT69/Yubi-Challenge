@@ -203,3 +203,31 @@ class CallVerdict(_Frozen):
     findings: tuple[Finding, ...] = ()
     input_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     engine_version: str = Field(min_length=1)
+
+
+class IngestItem(_Frozen):
+    """One input line: a valid record, or the reason it could not be read.
+
+    `position` is the 1-based line number in its source, so a dead letter can point back at the
+    input without copying the transcript (and its PII) into the dead-letter store.
+    """
+
+    position: int = Field(ge=1)
+    record: CallRecord | None = None
+    call_id: str | None = None  # best effort when the record itself is invalid
+    error: str | None = None
+
+    @model_validator(mode="after")
+    def _record_xor_error(self) -> Self:
+        if (self.record is None) == (self.error is None):
+            raise ValueError("an ingest item has either a record or an error")
+        return self
+
+
+class DeadLetter(_Frozen):
+    """A call the engine gave up on, counted and kept: never silently dropped (S1)."""
+
+    position: int = Field(ge=1)
+    call_id: str | None = None
+    reason: str = Field(min_length=1)
+    attempts: int = Field(ge=0)
