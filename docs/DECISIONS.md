@@ -61,6 +61,8 @@ DEC-07, **Tasks affected**. Where task numbers are not fixed yet, the component 
 | DEC-51 | accepted (delegated) | T09 lexicon files: YAML per signal under `policies/lexicons/`, referenced from the pack, validated at load, hashed separately |
 | DEC-52 | accepted (delegated) | T09 matching: word boundaries, longest nested hit, clause-bounded benign/negator windows, split-turn hits, derived INV-05/POL-04 triggers |
 | DEC-53 | accepted (delegated) | T09 tuning protocol: lexicons tuned on train families A/B only; C and D reported untouched |
+| DEC-54 | accepted (delegated) | T10 Tier 2 build: agent/context vectorizers, FrozenEstimator isotonic, sha256 before unpickle, pack-fit check |
+| DEC-55 | proposed (needs Vaibhav) | T10: what tau_high does when a head cannot meet its recall target within the review budget |
 
 ---
 
@@ -841,3 +843,56 @@ on the customer turn and the label is about the agent's reply.
 poorly to new phrasing. That is the argument for Tier 2 (char n-grams), not a reason to fit the
 lexicons to the held-out family. INV-05 recall is capped by design: same-turn cases are ordered
 only by events, which catch them as final violations.
+
+## DEC-54 — Tier 2 build details (T10)
+
+**Decision.**
+- **Window.** A window is one agent turn plus the customer turn just before it. Agent text and
+  context text each get their own word (1–2) and char_wb (3–5) TF-IDF, with sublinear tf and
+  min_df 2. So "police" said by the customer is a different feature from "police" said by the
+  agent. The text is the redacted `matching` view, so the stored vocabulary holds PII tokens,
+  never PII.
+- **Labels.** A generator label on an agent turn marks that window positive. A label on a
+  customer turn marks the next agent turn. The conversion happens in the CLI, the composition
+  root, so the detector package never imports `simulate`.
+- **Heads.** Logistic regression with `class_weight="balanced"`, `random_state` = the train
+  seed, and the default C = 1.0. Leave-one-family-out within the training families (A→B, B→A)
+  gave the same AUC to within 0.01 for C from 0.1 to 10, so no search was kept.
+- **Calibration.** Isotonic, `CalibratedClassifierCV(FrozenEstimator(head))`: scikit-learn
+  1.9.1 rejects `cv="prefit"`. With a frozen head, `ensemble="auto"` fits one isotonic map on
+  all calibration windows. The internal 5-fold split still needs 5 windows of each class, so
+  training checks that and raises `TrainingError` itself.
+- **Thresholds.** Computed on call-level max scores (DEC-24): conformal tau_low (DEC-23) and
+  budget tau_high (DEC-25). A monotone isotonic map keeps the rank order of the raw scores,
+  so calibrating on C does not void the conformal bound on C.
+- **Artifacts.** `models/classifier.joblib`, `thresholds.json` (holding the model sha256, the
+  scikit-learn version, the trained head/version/alpha/budget, and metrics) and
+  `MODEL_CARD.md`.
+  - The loader hashes the pickle *before* unpickling and refuses a mismatch.
+  - `ClassifierDetector` also refuses an artifact whose heads, versions, alpha or budget differ
+    from the loaded pack.
+  - Training is byte-reproducible: two runs gave the same sha256.
+- **ECE.** Measured per window, 15 bins. On C it is in-sample (isotonic was fitted there), so
+  only D's ECE is evidence of calibration. The model card says so.
+
+## DEC-55 — Degenerate thresholds when a head misses its recall target in budget (T10, OPEN)
+
+**Observation.** With the binding plan (train A+B, calibrate C, evaluate D), heads POL-01, 02
+and 03 separate family C windows only moderately (window AUC 0.94 / 0.75 / 0.92; training AUC
+1.0). To keep recall ≥ 1 − alpha on C, conformal tau_low drops to the lowest isotonic step, which
+every call reaches. The band then overflows the 0.4% budget, so DEC-25 puts tau_high = tau_low,
+and every flagged call becomes a VIOLATION.
+
+Measured call-level violation precision: POL-01 0.17, POL-02 0.06, POL-03 0.07 on C, and
+similar on D. Wired into the engine as-is, nearly every call would be a VIOLATION.
+
+**Options.**
+- (A) Keep DEC-25 as written: the budget converts overflow into automatic violations.
+- (B) Amend DEC-25: tau_high is the lowest calibration score at or above which call-level
+  precision is ≥ a floor (e.g. 0.9); whatever lies in [tau_low, tau_high) is review. The
+  budget becomes a reported target with the measured overrun, not a hard cap.
+- (C) Amend the data plan (DEC-23 wording): train on A+B+C (train seeds), calibrate on fresh
+  A+B+C draws (calibration seeds), hold out D only. Calibration then matches the training
+  distribution, and D alone measures the shift.
+**Recommendation.** (B), optionally with (C). Fail closed should mean "send doubt to a human",
+not "convict on a 6%-precision score". Not applied: it changes a binding decision.

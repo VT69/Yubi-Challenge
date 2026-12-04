@@ -1,0 +1,86 @@
+"""Threshold maths: conformal tau_low (DEC-23), budget tau_high (DEC-25), ECE."""
+
+import math
+
+import numpy as np
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from argus.detectors.classifier.thresholds import (
+    budget_tau_high,
+    conformal_tau_low,
+    expected_calibration_error,
+)
+from argus.errors import TrainingError
+
+pytestmark = pytest.mark.unit
+
+scores = st.lists(st.floats(0.0, 1.0), min_size=1, max_size=300)
+
+
+def test_tau_low_is_the_kth_smallest_positive_without_interpolation() -> None:
+    positives = [0.9, 0.1, 0.5, 0.3, 0.7, 0.2, 0.8, 0.4, 0.6]  # n = 9
+    assert conformal_tau_low(positives, 0.2) == (0.2, 2)  # k = floor(0.2 * 10) = 2
+    assert conformal_tau_low(positives, 0.1) == (0.1, 1)
+
+
+def test_too_few_positives_for_alpha_is_an_error_not_a_silent_k_of_zero() -> None:
+    with pytest.raises(TrainingError, match="at least 19 calibration positives"):
+        conformal_tau_low([0.5] * 18, 0.05)  # floor(0.05 * 19) = 0
+    assert conformal_tau_low([0.5] * 19, 0.05) == (0.5, 1)
+
+
+@pytest.mark.parametrize(("alpha", "n"), [(0.05, 19), (0.05, 200), (0.1, 60), (0.2, 30)])
+def test_conformal_recall_holds_on_average_across_calibration_draws(alpha: float, n: int) -> None:
+    """S10: over many calibration sets drawn from one distribution, the expected miss rate of a
+    fresh positive is k/(n+1) <= alpha. Three score shapes, 400 seeded draws each."""
+    k = math.floor(alpha * (n + 1))
+    shapes = {
+        "beta": lambda g, m: g.beta(2.0, 5.0, m),
+        "skewed": lambda g, m: g.beta(8.0, 1.5, m),
+        "uniform": lambda g, m: g.uniform(0.0, 1.0, m),
+    }
+    for shape, draw in shapes.items():
+        misses = []
+        for seed in range(400):
+            rng = np.random.default_rng(seed)
+            tau, _ = conformal_tau_low(draw(rng, n).tolist(), alpha)
+            misses.append(float(np.mean(draw(rng, 4000) < tau)))
+        mean = float(np.mean(misses))
+        assert mean <= alpha + 0.01, (shape, mean)
+        assert mean == pytest.approx(k / (n + 1), abs=0.01), shape  # tight, not just loose
+
+
+@given(scores, st.floats(0.0, 1.0), st.floats(0.0, 0.5))
+def test_tau_high_is_valid_and_keeps_the_band_within_budget(
+    values: list[float], tau_low: float, budget: float
+) -> None:
+    tau_high = budget_tau_high(values, tau_low, budget)
+    assert 0.0 <= tau_low <= tau_high <= 1.0
+    in_band = sum(1 for v in values if tau_low <= v < tau_high)
+    assert in_band <= math.floor(budget * len(values))
+
+
+def test_tau_high_uses_the_whole_budget_when_it_can() -> None:
+    values = [i / 100 for i in range(100)]  # 0.00 .. 0.99
+    assert budget_tau_high(values, 0.50, 0.10) == pytest.approx(0.60)  # 0.50..0.59 reviewed
+    assert budget_tau_high(values, 0.95, 0.10) == 1.0  # 5 flagged calls fit in a budget of 10
+
+
+def test_ece_known_values() -> None:
+    assert expected_calibration_error([], []) == 0.0
+    assert expected_calibration_error([0.0, 1.0], [0, 1]) == 0.0
+    assert expected_calibration_error([0.9] * 10, [1] * 9 + [0]) == pytest.approx(0.0)
+    assert expected_calibration_error([0.9] * 10, [0] * 10) == pytest.approx(0.9)
+    # Bin 0.1 has 2/5 positives (off by 0.3), bin 0.7 has 3/5 (off by 0.1): mean 0.2.
+    probabilities = [0.1] * 5 + [0.7] * 5
+    labels = [1, 0, 1, 0, 0, 1, 0, 1, 0, 1]
+    assert expected_calibration_error(probabilities, labels) == pytest.approx(0.2)
+    # 0.88 and 0.99 fall in the last two of 15 bins and must not be merged:
+    # (5 * |1 - 0.88| + 5 * |0 - 0.99|) / 10 = 0.555.
+    assert expected_calibration_error([0.88] * 5 + [0.99] * 5, [1] * 5 + [0] * 5) == (
+        pytest.approx(0.555)
+    )
+    with pytest.raises(ValueError, match="length"):
+        expected_calibration_error([0.5], [])

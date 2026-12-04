@@ -16,11 +16,13 @@ from argus.policies.schema import (
     AmountMatchPolicy,
     BoundedExistencePolicy,
     CallingWindowPolicy,
+    ClassifierPolicy,
     FrequencyCapPolicy,
     HybridPolicy,
 )
 
 if TYPE_CHECKING:
+    from argus.detectors.classifier.train import HeadSpec, LabelledCall
     from argus.simulate.generator import GeneratorConfig
 
 app = typer.Typer(
@@ -124,9 +126,93 @@ def bench(out: OutDir = Path("out")) -> None:
 
 
 @app.command()
-def train(out: OutDir = Path("models")) -> None:
-    """Train and calibrate the Tier 2 classifier heads."""
-    _not_implemented("train")
+def train(
+    out: OutDir = Path("models"),
+    n: Annotated[int, typer.Option("--n", min=100, help="Calls per dataset role.")] = 3000,
+    policies: PolicyPath = DEFAULT_PACK,
+) -> None:
+    """Train the Tier 2 heads on families A+B, calibrate on C, evaluate on D (DEC-22 seeds)."""
+    from argus.detectors.classifier.artifacts import write_artifacts
+    from argus.detectors.classifier.train import evaluate, fit, thresholds
+    from argus.errors import TrainingError
+
+    pack = load_pack(policies)
+    specs = _head_specs(pack)
+    roles = {name: _labelled(pack, n, *plan) for name, plan in TRAINING_PLAN.items()}
+    try:
+        model = fit(roles["train"], roles["calibration"], specs, seed=TRAINING_PLAN["train"][1])
+        cuts = thresholds(model, roles["calibration"], specs)
+    except TrainingError as exc:
+        typer.echo(f"argus train: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    metrics = {
+        "C": evaluate(model, roles["calibration"], cuts),
+        "D": evaluate(model, roles["evaluation"], cuts),
+    }
+    provenance = {
+        "datasets": {
+            name: {"families": list(families), "seed": seed, "n": n}
+            for name, (families, seed) in TRAINING_PLAN.items()
+        }
+    }
+    sha = write_artifacts(model, out, cuts, metrics, provenance)
+    typer.echo(
+        f"wrote {out}/classifier.joblib (sha256 {sha[:12]}...), thresholds.json, MODEL_CARD.md"
+    )
+    for pid in sorted(cuts):
+        c, d = metrics["C"][pid], metrics["D"][pid]
+        typer.echo(
+            f"  {pid}: recall C {_fmt(c['recall'])} D {_fmt(d['recall'])} | "
+            f"precision C {_fmt(c['precision'])} D {_fmt(d['precision'])}"
+        )
+
+
+# role -> (template families, seed); seeds from the disjoint DEC-22 ranges.
+TRAINING_PLAN: dict[str, tuple[tuple[str, ...], int]] = {
+    "train": (("A", "B"), 1000),
+    "calibration": (("C",), 2000),
+    "evaluation": (("D",), 3000),
+}
+
+
+def _fmt(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.2f}"
+
+
+def _head_specs(pack: PolicyRegistry) -> "list[HeadSpec]":
+    from argus.detectors.classifier.train import HeadSpec
+
+    return [
+        HeadSpec(p.id, p.version, p.head, p.alpha, p.review_budget)
+        for p in sorted(pack.values(), key=lambda p: p.id)
+        if isinstance(p, ClassifierPolicy)
+    ]
+
+
+def _labelled(
+    pack: PolicyRegistry, n: int, families: tuple[str, ...], seed: int
+) -> "list[LabelledCall]":
+    """Generate and normalize one dataset; a label becomes (policy, the agent turn it scores)."""
+    from argus.detectors.classifier.train import LabelledCall
+    from argus.normalize.enrich import enrich
+    from argus.simulate.generator import generate as run_generator
+    from argus.simulate.metadata import ZONES
+
+    heads = {s.policy_id for s in _head_specs(pack)}
+    result = []
+    for generated in run_generator(_generator_config(pack, n=n, seed=seed, families=families)):
+        call = enrich(generated.record, ZONES)
+        agent_turns = [t.idx for t in generated.record.turns if t.speaker == "agent"]
+        positives = set()
+        for label in generated.labels.labels:
+            if label.policy_id not in heads or label.turn_idx is None:
+                continue
+            # A label on a customer turn is scored by the agent turn that answers it.
+            turn = next((i for i in agent_turns if i >= label.turn_idx), None)
+            if turn is not None:
+                positives.add((label.policy_id, turn))
+        result.append(LabelledCall(call, frozenset(positives)))
+    return result
 
 
 @app.command("verify-chain")

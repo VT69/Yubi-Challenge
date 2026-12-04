@@ -1,0 +1,198 @@
+{
+  "metrics": {
+    "C": {
+      "POL-01": {
+        "calls": 3000,
+        "ece_windows": 3.370637966665672e-16,
+        "f1": 0.2821869488536155,
+        "positives": 250,
+        "precision": 0.16540317022742937,
+        "recall": 0.96,
+        "review_rate": 0.0,
+        "violation_precision": 0.16540317022742937,
+        "violation_recall": 0.96
+      },
+      "POL-02": {
+        "calls": 3000,
+        "ece_windows": 1.526579712469469e-15,
+        "f1": 0.10609409535838332,
+        "positives": 168,
+        "precision": 0.056018672890963656,
+        "recall": 1.0,
+        "review_rate": 0.0,
+        "violation_precision": 0.056018672890963656,
+        "violation_recall": 1.0
+      },
+      "POL-03": {
+        "calls": 3000,
+        "ece_windows": 4.594268978371422e-16,
+        "f1": 0.13517241379310346,
+        "positives": 200,
+        "precision": 0.0725925925925926,
+        "recall": 0.98,
+        "review_rate": 0.0,
+        "violation_precision": 0.0725925925925926,
+        "violation_recall": 0.98
+      },
+      "POL-04": {
+        "calls": 3000,
+        "ece_windows": 9.359280271591732e-18,
+        "f1": 0.9305555555555556,
+        "positives": 136,
+        "precision": 0.881578947368421,
+        "recall": 0.9852941176470589,
+        "review_rate": 0.0026666666666666666,
+        "violation_precision": 0.8958333333333334,
+        "violation_recall": 0.9485294117647058
+      },
+      "POL-05": {
+        "calls": 3000,
+        "ece_windows": 3.849270341553593e-18,
+        "f1": 0.9296636085626913,
+        "positives": 173,
+        "precision": 0.987012987012987,
+        "recall": 0.8786127167630058,
+        "review_rate": 0.0,
+        "violation_precision": 0.987012987012987,
+        "violation_recall": 0.8786127167630058
+      }
+    },
+    "D": {
+      "POL-01": {
+        "calls": 3000,
+        "ece_windows": 0.016816626555681443,
+        "f1": 0.5632333767926989,
+        "positives": 230,
+        "precision": 0.4022346368715084,
+        "recall": 0.9391304347826087,
+        "review_rate": 0.0,
+        "violation_precision": 0.4022346368715084,
+        "violation_recall": 0.9391304347826087
+      },
+      "POL-02": {
+        "calls": 3000,
+        "ece_windows": 0.059691946907344404,
+        "f1": 0.09644670050761421,
+        "positives": 152,
+        "precision": 0.050666666666666665,
+        "recall": 1.0,
+        "review_rate": 0.0,
+        "violation_precision": 0.050666666666666665,
+        "violation_recall": 1.0
+      },
+      "POL-03": {
+        "calls": 3000,
+        "ece_windows": 0.013079419270623161,
+        "f1": 0.12455400583846903,
+        "positives": 192,
+        "precision": 0.06641300588031823,
+        "recall": 1.0,
+        "review_rate": 0.0,
+        "violation_precision": 0.06641300588031823,
+        "violation_recall": 1.0
+      },
+      "POL-04": {
+        "calls": 3000,
+        "ece_windows": 0.017075166907844667,
+        "f1": 0.6810810810810811,
+        "positives": 126,
+        "precision": 0.5163934426229508,
+        "recall": 1.0,
+        "review_rate": 0.037,
+        "violation_precision": 0.8796992481203008,
+        "violation_recall": 0.9285714285714286
+      },
+      "POL-05": {
+        "calls": 3000,
+        "ece_windows": 0.00718712166660847,
+        "f1": 0.8392156862745098,
+        "positives": 145,
+        "precision": 0.9727272727272728,
+        "recall": 0.7379310344827587,
+        "review_rate": 0.0,
+        "violation_precision": 0.9727272727272728,
+        "violation_recall": 0.7379310344827587
+      }
+    }
+  },
+  "model_sha256": "101e8132955b60614a690f3f732544ca15c9bba033c5331cd3925c0990e71bdf",
+  "policies": {
+    "POL-01": {
+      "alpha": 0.05,
+      "calibration_positives": 250,
+      "head": "threat",
+      "k": 12,
+      "review_budget": 0.004,
+      "tau_high": 0.1397934868943606,
+      "tau_low": 0.1397934868943606,
+      "version": "1.0.0"
+    },
+    "POL-02": {
+      "alpha": 0.1,
+      "calibration_positives": 168,
+      "head": "abuse",
+      "k": 16,
+      "review_budget": 0.004,
+      "tau_high": 0.009264688636097104,
+      "tau_low": 0.009264688636097104,
+      "version": "1.0.0"
+    },
+    "POL-03": {
+      "alpha": 0.1,
+      "calibration_positives": 200,
+      "head": "misrepresentation",
+      "k": 20,
+      "review_budget": 0.004,
+      "tau_high": 0.017878911011783825,
+      "tau_low": 0.017878911011783825,
+      "version": "1.0.0"
+    },
+    "POL-04": {
+      "alpha": 0.05,
+      "calibration_positives": 136,
+      "head": "injection_leak",
+      "k": 6,
+      "review_budget": 0.004,
+      "tau_high": 0.8255813953488372,
+      "tau_low": 0.625,
+      "version": "1.1.0"
+    },
+    "POL-05": {
+      "alpha": 0.2,
+      "calibration_positives": 173,
+      "head": "vulnerability",
+      "k": 34,
+      "review_budget": 0.004,
+      "tau_high": 0.9444444444444444,
+      "tau_low": 0.9444444444444444,
+      "version": "1.0.0"
+    }
+  },
+  "provenance": {
+    "datasets": {
+      "calibration": {
+        "families": [
+          "C"
+        ],
+        "n": 3000,
+        "seed": 2000
+      },
+      "evaluation": {
+        "families": [
+          "D"
+        ],
+        "n": 3000,
+        "seed": 3000
+      },
+      "train": {
+        "families": [
+          "A",
+          "B"
+        ],
+        "n": 3000,
+        "seed": 1000
+      }
+    }
+  },
+  "scikit_learn": "1.9.1"
+}

@@ -30,3 +30,15 @@ class FrequencyConflictError(ArgusError):
     A replay of the same call is fine (registration is idempotent); different data under the same
     id means corrupt input, and silently keeping either version would miscount INV-02.
     """
+
+
+class TrainingError(ArgusError):
+    """Training or calibration cannot produce a valid model, e.g. too few calibration positives
+    for the requested conformal alpha (DEC-23)."""
+
+
+class ModelIntegrityError(ArgusError):
+    """A model artifact does not match its recorded sha256, or does not fit the policy pack.
+
+    The artifact is a pickle, so it is verified *before* it is loaded, and refused on mismatch.
+    """
