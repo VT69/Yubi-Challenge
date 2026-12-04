@@ -63,6 +63,7 @@ DEC-07, **Tasks affected**. Where task numbers are not fixed yet, the component 
 | DEC-53 | accepted (delegated) | T09 tuning protocol: lexicons tuned on train families A/B only; C and D reported untouched |
 | DEC-54 | accepted (delegated) | T10 Tier 2 build: agent/context vectorizers, FrozenEstimator isotonic, sha256 before unpickle, pack-fit check |
 | DEC-55 | proposed (needs Vaibhav) | T10: what tau_high does when a head cannot meet its recall target within the review budget |
+| DEC-56 | accepted (delegated) | T11 LLM judge: raw-text port + one guard, blind real judge, escalate-only finding mapping, raw httpx adapters, in-memory daily budget |
 
 ---
 
@@ -896,3 +897,48 @@ similar on D. Wired into the engine as-is, nearly every call would be a VIOLATIO
   distribution, and D alone measures the shift.
 **Recommendation.** (B), optionally with (C). Fail closed should mean "send doubt to a human",
 not "convict on a 6%-precision score". Not applied: it changes a binding decision.
+
+## DEC-56 — Tier 3 LLM judge (T11)
+
+**Decision.**
+- **Port.** `LLMJudge.judge(JudgeRequest) -> JudgeReply` returns raw text. The guard alone turns
+  it into a `JudgeResult` (strict JSON-mode validation; extra keys forbidden; at most 5 quotes).
+  So the mock and every real provider pass through exactly the same checks.
+- **Requests.**
+  - A request is the flagged agent turn plus 2 turns either side, taken from the *redacted*
+    record, so PII never leaves the process.
+  - The question is the policy's `description`, and the prompt lives in
+    `detectors/llm/prompts/judge_v1.txt`.
+  - Tier 1/2 hints ride along but only the mock reads them. A real judge is asked blind, so its
+    opinion is independent of the classifier rather than an echo of it.
+- **Mapping to findings** (escalate only; decide() takes a maximum, so nothing can lower a
+  verdict):
+  - "no violation" → no finding;
+  - a violation with ≥ 1 quote found verbatim (whitespace runs collapsed, case-sensitive) →
+    Tier 3 VIOLATION, carrying the judge's confidence and the first verified span;
+  - a violation whose quotes are all invented → REVIEW;
+  - timeout, transport failure, refusal, exhausted budget, or malformed output → ERROR
+    (NEEDS_REVIEW).
+- **Thresholds.** A Tier 3 VIOLATION is placed on the policy's Tier 2 thresholds by `decide()`,
+  so the judge needs its confidence ≥ tau_high to convict on its own.
+  **Limitation:** the judge's self-reported confidence is not calibrated.
+- **Adapters.**
+  - Raw `httpx`, the pre-approved `llm` extra; no provider SDK, since that would be a new
+    dependency. httpx is imported lazily inside `httpx_post`.
+  - `ARGUS_LLM=off|mock|anthropic|openai`; keys come from `ANTHROPIC_API_KEY` /
+    `OPENAI_API_KEY` only.
+  - Anthropic: `POST /v1/messages`, `anthropic-version: 2026-10-21`, default model
+    `claude-opus-5-5` (overridable with `ARGUS_LLM_MODEL`).
+  - OpenAI: chat completions with `response_format: json_object`, model required (no guessed
+    default).
+  - Bounded retries (2) on 408/409/429/5xx/529 and transport errors, with exponential backoff
+    (0.5 s, 1 s); other 4xx are not retried.
+  - An `asyncio.Semaphore` caps concurrency (default 4).
+  - The guard's timeout covers all attempts: 3 × per-request timeout + 5 s.
+- **Budget.** `DailyBudget` counts calls and tokens per UTC day, in memory, and every attempt
+  counts, retries included. When it is exhausted, no request is sent and the call gets an ERROR
+  finding (NEEDS_REVIEW): spend stops, safety doesn't. A shared budget store is a production
+  follow-up.
+- **Default.** With `ARGUS_LLM` unset, `judge_from_env` returns None, nothing is escalated, and
+  neither httpx nor the HTTP module is imported (a subprocess test pins this).
+- **Routing.** Which calls reach Tier 3 (the uncertain band) is the engine's job (T12).

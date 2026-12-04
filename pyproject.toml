@@ -70,7 +70,7 @@ warn_unreachable = true
 
 # DEC-33: libraries without usable stubs get a targeted override plus a thin typed wrapper.
 [[tool.mypy.overrides]]
-module = ["ahocorasick", "joblib", "joblib.*", "sklearn", "sklearn.*"]
+module = ["ahocorasick", "httpx", "joblib", "joblib.*", "sklearn", "sklearn.*"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]

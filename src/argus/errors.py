@@ -42,3 +42,12 @@ class ModelIntegrityError(ArgusError):
 
     The artifact is a pickle, so it is verified *before* it is loaded, and refused on mismatch.
     """
+
+
+class JudgeError(ArgusError):
+    """The LLM judge could not produce a usable answer: transport failure, refusal, exhausted
+    budget, or output that does not fit the schema. The guard turns it into an error finding."""
+
+
+class JudgeConfigError(ArgusError):
+    """ARGUS_LLM names a provider that is unknown or lacks its key/model in the environment."""
