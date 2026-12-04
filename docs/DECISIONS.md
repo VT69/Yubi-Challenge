@@ -55,6 +55,9 @@ DEC-07, **Tasks affected**. Where task numbers are not fixed yet, the component 
 | DEC-45 | accepted (delegated) | T06 family profiles: one mutation profile per family; D is the hardest and fully held out |
 | DEC-46 | accepted (delegated) | T07 event stream: turn markers; events in recorded order, then text signals by offset; renumbered seq; non-decreasing clock |
 | DEC-47 | accepted (delegated) | T07 monitor semantics: inclusive response deadline, half-open bounds, merged same-turn triggers, LATE vs INCOMPLETE/MISSING |
+| DEC-48 | accepted (delegated) | T08 placement: `Detector` + `DetectionContext` in `policies/rules/base.py`; `FrequencyStore` in `domain/ports.py`; metadata findings quote nothing |
+| DEC-49 | accepted (delegated) | T08 rule semantics: finality decided by the evidence; INV-04 incomplete is final; INV-02 unknown zone uses the all/some split; INV-03 late snapshot → review |
+| DEC-50 | accepted (delegated) | T08 frequency store: instants only, customer-local calendar day + ISO week as UTC intervals, idempotent by call_id, conflicts raise |
 
 ---
 
@@ -677,3 +680,77 @@ per call. Response holds at most (K + 1) x |triggers| obligations, a constant se
 not by call length.
 **Open for T08.** Whether INCOMPLETE (disclosure event without the lender) is final. It is a
 structured event, so DEC-27 allows final; the generator labels it a violation.
+
+## DEC-48 — Where the Tier 0 pieces live, and evidence for metadata rules (T08)
+
+**Decision.**
+- `FrequencyStore` is a Protocol in `domain/ports.py` (DEC-02). `ContactCounts` is a domain
+  model, so `state/` can produce it without importing `policies/`.
+- The `Detector` protocol and `DetectionContext` live in `policies/rules/base.py`, not
+  `domain/ports.py`. Their signatures name `NormalizedCall` and `TextSignal`, and `domain` may
+  not import `normalize` or `policies` (CLAUDE.md §4). `detectors/` (Tiers 1–3) may import
+  `policies`, so it can implement the same protocol.
+- `DetectionContext.contacts` holds one `ContactCounts(zone, prior_day, prior_week)` per zone the
+  call is judged in. This is DEC-01's `prior_contacts_day/week`, made per-zone so INV-02 can use
+  DEC-28's candidate zones.
+- `DetectionContext.signals` is the injected trigger source until T09 produces signals.
+- The T08 prompt asks for "an evidence span" on every Tier 0 finding. INV-01/02/03 judge
+  metadata and have no transcript text to quote. Their findings carry `evidence=None`, as the
+  `Finding` model (T02) allows, and put the facts (local times, counts, snapshot flags) in
+  `message`. Every violation about something said carries a span: an event's whole turn, a
+  signal's own offsets, or the parsed amount.
+- The T08 prompt's "missing tz → strictest" is superseded by DEC-28/38 (judge in candidate
+  zones).
+**Why.** Inventing a quote for a metadata violation would be fake evidence. The layering rule is
+what keeps `domain` pure, and it outranks DEC-02's convenience.
+
+## DEC-49 — Tier 0 rule semantics (T08)
+
+**Decision.**
+- **Finality comes from the evidence, not the policy id (DEC-27).**
+  - A monitor violation proven by an `event.*` is final.
+  - One proven by a text signal is review, except INV-06 signals that are themselves `final`
+    (format + checksum, DEC-34).
+  - Bounded-existence MISSING is review (DEC-35).
+- **INV-04 INCOMPLETE** (a disclosure event in the bound with `lender_named: false`) is a
+  **final violation**. It is structured proof that the lender was not named. This closes
+  DEC-47's open point and matches the generator's labels.
+- **INV-02:** a call is over the cap if `prior_day >= max_per_day` or `prior_week >=
+  max_per_week` (DEC-39). For an unknown zone, counts come per candidate: over in all → violation,
+  some → review. Missing counts → error (DEC-32).
+- **INV-03:** a block in a snapshot taken after the call started is review, not violation. It
+  may describe a later change.
+- **INV-07:** `amount_stated` events are checked exactly (tolerance from the pack; settlement
+  inside `[min, max]`; an offer with no authorised band violates). A malformed payload is an
+  error. A parsed agent amount with no `amount_stated` event for that value in that turn, which
+  matches no snapshot figure, is a review finding (`signal.text_amount_mismatch` is allowlisted).
+  Without the allowlist entry it is only a signal.
+- Allowlisted `review_triggers` arriving in `ctx.signals` become review findings in any rule.
+- Every Tier 0 finding has confidence 1.0. `run_detector` turns a raised exception into an error
+  finding whose message names only the exception type, because exception text may hold
+  transcript text.
+**Evidence.** The integration test runs all eight rules on 800 generated calls with a real
+frequency store:
+- INV-03 and INV-05 agree with the labels exactly, as do INV-01/02 for known zones.
+- No rule gives a violation without a label.
+- INV-08's semantic misses wait for T09.
+
+## DEC-50 — Frequency store (T08)
+
+**Decision.**
+- The store keeps `(borrower_id, call_id, started_at)` only.
+- `contact_counts` turns the customer-local calendar day `[00:00, next 00:00)` and ISO week
+  (Monday 00:00 to the next Monday) into UTC intervals with `zoneinfo`. These are calendar
+  windows, not rolling 24 h / 7 d windows, the same as the generator (DEC-44).
+- `count_before` counts calls strictly before `(started_at, call_id)` (DEC-29), never the call
+  itself.
+- `register` is idempotent by `call_id` (S6). The same id with a different borrower or start
+  raises `FrequencyConflictError`.
+- In-memory: bisection on per-borrower sorted lists. SQLite: WAL, `call_id` primary key, `INSERT
+  OR IGNORE`, integer microseconds since the epoch, and an index on `(borrower_id, started_us,
+  call_id)`.
+**Why.**
+- A store that only compares instants serves every timezone, including several candidates for
+  one call, and DST moves an interval's edges rather than its count.
+- Silently accepting conflicting data under one id would make INV-02 depend on which copy
+  arrived first.

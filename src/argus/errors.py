@@ -22,3 +22,11 @@ class MonitorOrderError(ArgusError):
     Monitors judge order, so an out-of-order stream would make every verdict meaningless: fail
     loudly instead of returning a wrong answer.
     """
+
+
+class FrequencyConflictError(ArgusError):
+    """A call_id was registered again with a different borrower or start time.
+
+    A replay of the same call is fine (registration is idempotent); different data under the same
+    id means corrupt input, and silently keeping either version would miscount INV-02.
+    """

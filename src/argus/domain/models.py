@@ -129,6 +129,16 @@ class CallRecord(_Frozen):
         return self
 
 
+class ContactCounts(_Frozen):
+    """Earlier calls to one borrower in the customer-local day and ISO week of a call, judged in
+    one zone (DEC-01). "Earlier" is (started_at, call_id) order (DEC-29); the call itself is
+    not counted."""
+
+    zone: str = Field(min_length=1)
+    prior_day: int = Field(ge=0)
+    prior_week: int = Field(ge=0)
+
+
 class EvidenceSpan(_Frozen):
     """A quote from one turn, with char offsets into the redacted text: [char_start, char_end)."""
 
