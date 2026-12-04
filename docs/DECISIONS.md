@@ -66,6 +66,7 @@ DEC-07, **Tasks affected**. Where task numbers are not fixed yet, the component 
 | DEC-56 | accepted (delegated) | T11 LLM judge: raw-text port + one guard, blind real judge, escalate-only finding mapping, raw httpx adapters, in-memory daily budget |
 | DEC-57 | accepted (delegated) | T12 engine: two pooled stages with timeouts, per-partition frequency owners, source batches sorted for DEC-29, in-run duplicate accounting, engine version |
 | DEC-58 | accepted (delegated) | T13 storage: per-call savepoints, chain after commit exactly once, CRITICAL alerts and stage metrics as commit observers, `--out` is the store |
+| DEC-59 | accepted (delegated) | T14 run: one A–D evaluation set (seed 3100, n 2000), caught vs convicted metrics, `domain/stats.py`, `runner.py` composition root, JUnit-fed invariant table |
 
 ---
 
@@ -1055,3 +1056,36 @@ calls/day, 70× the 100k target.
 latency inside the worker process, if wanted).
 **Follow-ups.** `engine/audit.py` wires concrete adapters (as in T12); CLAUDE.md §4 puts wiring
 in `cli.py` only, so moving it there is a candidate cleanup.
+
+## DEC-59 — End-to-end run and report (T14)
+
+**Decision.**
+- **Evaluation set.** One generated dataset, seed 3100 (the DEC-22 evaluation range), 2,000
+  calls, families A, B, C and D in round robin, written to `out/data/` (synthetic input,
+  including synthetic PII: it is the input, not a sink). A–C are "in-distribution" (new seeds,
+  seen templates), D is "held-out". One stream, so frequency caps see one schedule.
+- **Two operating points per policy**, at call level against the generator labels:
+  *caught* = a finding for the policy forces at least NEEDS_REVIEW (consistent with DEC-23 and
+  the Tier 2 training report); *convicted* = the finding alone forces VIOLATION. Both get
+  precision, recall and Wilson 95% intervals; F1 for caught.
+- **Shared stats** (DEC-05) in `domain/stats.py`: pure math, so `monitoring/` and `sinks/` both
+  use it without a new dependency edge. Percentiles are nearest-rank (always an observed value).
+  At 0 or n successes the Wilson bound is exactly 0 or 1 (found by a property test).
+- **Composition root.** `argus/runner.py` joins generator labels with engine output, like
+  `cli.py` it may import `simulate/`; the engine still reads only `calls.jsonl`. The CLI builds
+  the generator config from the pack and passes it in.
+- **Store across runs.** `--out` stays the store (DEC-58); scoring uses only this run's call ids
+  and engine version, so earlier runs in the same folder never leak into the numbers.
+- **Latency** in the report is per stage (DEC-58), from raw samples recorded during the run.
+- **Invariant table** from `OUT/junit.xml` (`make test` now writes it; `--junit` overrides).
+  The Docker run sees it through the mounted `out/`. Missing file or test file → "not run".
+- **Workers** default to the CPU count, at most 4.
+- **Docker.** Policies, models and `data/sample/` are copied in the runtime stage after the
+  venv, least to most often changed (DEC-07); `ARGUS_COMMIT` comes in as a build arg because
+  the image has no `.git`.
+**Measured.** `docker build --no-cache` 91 s (55 s of it `uv sync` of the locked wheels) +
+`docker run` 50 s = **141 s** on a 2-core AMD EPYC 7763 VM. The base images were already in the
+local Docker store, so a machine that must pull them adds their download time.
+**Why.** Every number in the report is computed once (evaluation, store, recorder) and shown,
+never re-derived in the template, so report and metrics.json cannot disagree.
+**Tasks affected.** T14; T15 (S10 reuses `wilson`); T16 (reuses stats and the environment block).

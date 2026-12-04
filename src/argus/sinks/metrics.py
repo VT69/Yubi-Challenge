@@ -10,11 +10,13 @@ Each sink owns its own CollectorRegistry: no global state, and two runs in one p
 never share counters.
 """
 
+from collections import defaultdict
 from pathlib import Path
 
 from prometheus_client import CollectorRegistry, Counter, Histogram, generate_latest
 
 from argus.domain.models import CallVerdict, DeadLetter
+from argus.domain.stats import percentile
 
 # Seconds. Fine-grained under 100 ms, where the CPU stages live; coarse above, for timeouts.
 LATENCY_BUCKETS = (0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 30.0)
@@ -54,3 +56,23 @@ class MetricsSink:
     def write(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(self.text())
+
+
+class LatencyRecorder:
+    """Keeps every stage latency, for exact percentiles (a histogram only has buckets)."""
+
+    def __init__(self) -> None:
+        self.samples: defaultdict[str, list[float]] = defaultdict(list)
+
+    def observe(self, stage: str, seconds: float) -> None:
+        self.samples[stage].append(seconds)
+
+    def percentiles_ms(self) -> dict[str, dict[str, float | int | None]]:
+        result: dict[str, dict[str, float | int | None]] = {}
+        for stage, values in sorted(self.samples.items()):
+            row: dict[str, float | int | None] = {"count": len(values)}
+            for q in (50, 95, 99):
+                value = percentile(values, q)
+                row[f"p{q}"] = None if value is None else round(value * 1000, 3)
+            result[stage] = row
+        return result

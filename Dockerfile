@@ -41,6 +41,16 @@ WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 RUN mkdir -p /app/out && chown argus:argus /app/out
 
+# Runtime inputs (DEC-07), after the venv so editing them never re-installs dependencies.
+# Least to most often changed: the policy pack, the trained model, the sample data.
+COPY policies ./policies
+COPY models ./models
+COPY data/sample ./data/sample
+
+# Shown in the report's environment block; there is no .git inside the image.
+ARG ARGUS_COMMIT=unknown
+ENV ARGUS_COMMIT=${ARGUS_COMMIT}
+
 USER argus
 
 ENTRYPOINT ["argus"]

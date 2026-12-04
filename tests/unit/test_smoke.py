@@ -45,7 +45,7 @@ def test_every_package_imports_and_documents_itself(package: str) -> None:
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "args",
-    [["run"], ["bench"]],
+    [["bench"]],
 )
 def test_stub_commands_exit_with_not_implemented(args: list[str]) -> None:
     result = runner.invoke(app, args)
@@ -54,10 +54,32 @@ def test_stub_commands_exit_with_not_implemented(args: list[str]) -> None:
 
 
 @pytest.mark.unit
-def test_run_accepts_the_docker_default_arguments(tmp_path: Path) -> None:
-    # The Dockerfile's CMD is ["run", "--out", "/app/out"]; the option must parse.
-    result = runner.invoke(app, ["run", "--out", str(tmp_path / "out")])
-    assert result.exit_code == NOT_IMPLEMENTED_EXIT_CODE
+def test_run_accepts_the_docker_default_arguments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The Dockerfile's CMD must parse, and its defaults must reach the runner. The full run is
+    # exercised in tests/integration/test_run_end_to_end.py; here the runner is stubbed.
+    import json
+
+    cmd_line = next(line for line in Path("Dockerfile").read_text().splitlines()
+                    if line.startswith("CMD "))  # fmt: skip
+    args = json.loads(cmd_line.removeprefix("CMD "))
+    assert args[:2] == ["run", "--out"]
+    seen: dict[str, object] = {}
+
+    def fake_run(out: Path, generator: object, **kwargs: object) -> dict[str, object]:
+        seen.update(out=out, generator=generator, **kwargs)
+        summary = {"ingested": 0, "verdicts": {}, "conserved": True}
+        return {"summary": summary, "chain": {"ok": True}}
+
+    monkeypatch.setattr("argus.runner.run_end_to_end", fake_run)
+    out = tmp_path / "out"
+    result = runner.invoke(app, [*args[:2], str(out), *args[3:]])
+    assert result.exit_code == 0, result.output
+    assert seen["out"] == out
+    generator = seen["generator"]
+    assert generator.n == 2000 and generator.families == ("A", "B", "C", "D")  # type: ignore[attr-defined]
+    assert isinstance(seen["workers"], int) and 1 <= seen["workers"] <= 4
 
 
 @pytest.mark.unit

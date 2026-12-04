@@ -150,9 +150,43 @@ def audit(
 
 
 @app.command()
-def run(out: OutDir = Path("out")) -> None:
-    """Run the full pipeline end to end on sample data."""
-    _not_implemented("run")
+def run(
+    out: OutDir = Path("out"),
+    n: Annotated[int, typer.Option("--n", min=1, help="Calls to generate.")] = 2000,
+    seed: Annotated[int, typer.Option("--seed", help="Evaluation seed (DEC-22 range).")] = 3100,
+    workers: Annotated[
+        int | None, typer.Option("--workers", min=0, help="Default: CPU count, at most 4.")
+    ] = None,
+    policies: PolicyPath = DEFAULT_PACK,
+    models: Annotated[Path, typer.Option("--models", help="Trained Tier 2 artifacts.")] = Path(
+        "models"
+    ),
+    junit: Annotated[
+        Path | None, typer.Option("--junit", help="pytest JUnit XML (default: OUT/junit.xml).")
+    ] = None,
+) -> None:
+    """End to end: generate a seeded evaluation set (A-C + held-out D), audit, score, report."""
+    import time
+
+    from argus.errors import ArgusError
+    from argus.runner import default_workers, run_end_to_end
+
+    started = time.perf_counter()
+    config = _generator_config(load_pack(policies), n=n, seed=seed,
+                               families=("A", "B", "C", "D"))  # fmt: skip
+    chosen = default_workers() if workers is None else workers
+    try:
+        metrics = run_end_to_end(out, config, pack_path=policies, model_dir=models,
+                                 workers=chosen, junit=junit)  # fmt: skip
+    except (ArgusError, OSError) as exc:
+        typer.echo(f"argus run: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    summary = metrics["summary"]
+    counts = ", ".join(f"{k} {v}" for k, v in summary["verdicts"].items())
+    typer.echo(f"audited {summary['ingested']} calls ({counts}); conserved "
+               f"{summary['conserved']}; chain ok {metrics['chain']['ok']}")  # fmt: skip
+    typer.echo(f"wrote {out}/report.html, metrics.json, metrics.prom, verdicts.jsonl "
+               f"in {time.perf_counter() - started:.1f}s")  # fmt: skip
 
 
 @app.command()

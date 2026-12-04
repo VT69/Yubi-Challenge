@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Argus audit report</title>
+<style>
+  :root { --ink: #111827; --muted: #6b7280; --line: #e5e7eb; --card: #f9fafb;
+          --pass: #3a8f5c; --review: #d9a21b; --violation: #c2410c; }
+  * { box-sizing: border-box; }
+  body { font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink);
+         margin: 0 auto; max-width: 1080px; padding: 24px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h2 { font-size: 18px; margin: 32px 0 8px; border-bottom: 1px solid var(--line);
+       padding-bottom: 4px; }
+  .sub { color: var(--muted); margin: 0 0 16px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .card .k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .card .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .card .n { color: var(--muted); font-size: 12px; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  td.num, th.num { text-align: right; }
+  .ci { color: var(--muted); font-size: 12px; }
+  .tag { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 12px; font-weight: 600; }
+  .PASS, .passed { background: #dcfce7; color: #166534; }
+  .NEEDS_REVIEW, .skipped, .not-run { background: #fef3c7; color: #92400e; }
+  .VIOLATION, .failed { background: #ffedd5; color: #9a3412; }
+  .CRITICAL { color: var(--violation); font-weight: 600; }
+  mark { background: #fef9c3; padding: 0 2px; }
+  .pii { background: #e0e7ff; color: #3730a3; border-radius: 3px; padding: 0 2px; font-family: ui-monospace, monospace; }
+  code, .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, monospace; font-size: 12px; }
+  .note { color: var(--muted); font-size: 12px; }
+  dl.env { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; }
+  dl.env dt { color: var(--muted); } dl.env dd { margin: 0; }
+</style>
+</head>
+<body>
+{% set s = d.summary %}
+{% set all = d.evaluation['all'] %}
+<h1>Argus audit report</h1>
+<p class="sub">Engine <code>{{ s.engine_version }}</code> · {{ d.environment.generated_at }}</p>
+
+<h2>Summary</h2>
+<div class="cards">
+  <div class="card"><div class="k">Calls ingested</div><div class="v">{{ s.ingested }}</div>
+    <div class="n">{{ s.workers }} worker(s) · {{ s.calls_per_s | fmt(1) }} calls/s</div></div>
+  {% for v in ['PASS', 'NEEDS_REVIEW', 'VIOLATION'] %}
+  <div class="card"><div class="k">{{ v | replace('_', ' ') }}</div><div class="v">{{ s.verdicts[v] }}</div>
+    <div class="n">{{ (100 * s.verdicts[v] / (s.ingested or 1)) | fmt(1) }}% of calls</div></div>
+  {% endfor %}
+  <div class="card"><div class="k">Dead-lettered</div><div class="v">{{ s.dead_lettered }}</div>
+    <div class="n">duplicates {{ s.duplicates }} · retries {{ s.retries }}</div></div>
+  <div class="card"><div class="k">Conservation (S1)</div>
+    <div class="v">{{ 'holds' if s.conserved else 'BROKEN' }}</div>
+    <div class="n">ingested = decided + duplicates + dead</div></div>
+  <div class="card"><div class="k">Audit chain</div>
+    <div class="v">{{ 'verified' if d.chain.ok else 'BROKEN' }}</div>
+    <div class="n">{{ d.chain.entries }} entries{% if not d.chain.ok %} · bad seq {{ d.chain.first_bad_seq }}{% endif %}</div></div>
+  <div class="card"><div class="k">CRITICAL alerts</div><div class="v">{{ s.alerts_raised }}</div>
+    <div class="n">review queue: {{ s.review_open }} open</div></div>
+</div>
+
+<h2>Verdict distribution</h2>
+{{ charts.verdicts }}
+
+<h2>Detection quality per policy</h2>
+<p class="note">Call level, against generator ground truth. <b>Caught</b>: a finding for the
+policy forces at least NEEDS_REVIEW (a human sees it). <b>Convicted</b>: the finding alone forces
+VIOLATION. Brackets are Wilson 95% intervals; "–" means no denominator.</p>
+<table>
+  <thead><tr><th>Policy</th><th>Set</th><th class="num">Calls</th><th class="num">Positives</th>
+    <th class="num">Caught precision</th><th class="num">Caught recall</th><th class="num">F1</th>
+    <th class="num">Convicted precision</th><th class="num">Convicted recall</th></tr></thead>
+  <tbody>
+  {% for p in d.policies %}
+    {% for g in groups %}
+    {% set r = d.evaluation[g].policies[p.id] %}
+    <tr>
+      {% if loop.first %}<td rowspan="{{ groups | length }}"><b>{{ p.id }}</b> <span class="{{ p.severity }}">{{ p.severity }}</span><br><span class="note">{{ p.name }} · {{ p.kind }}</span></td>{% endif %}
+      <td>{{ g }}</td>
+      <td class="num">{{ d.evaluation[g].calls }}</td>
+      <td class="num">{{ r.positives }}</td>
+      <td class="num">{{ r.caught.precision | fmt }} <span class="ci">{{ r.caught.precision_ci | ci }}</span></td>
+      <td class="num">{{ r.caught.recall | fmt }} <span class="ci">{{ r.caught.recall_ci | ci }}</span></td>
+      <td class="num">{{ r.caught.f1 | fmt }}</td>
+      <td class="num">{{ r.convicted.precision | fmt }} <span class="ci">{{ r.convicted.precision_ci | ci }}</span></td>
+      <td class="num">{{ r.convicted.recall | fmt }} <span class="ci">{{ r.convicted.recall_ci | ci }}</span></td>
+    </tr>
+    {% endfor %}
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>In-distribution vs held-out</h2>
+<p class="note">Families A–C (seen in training or calibration) against family D (held out:
+unseen phrasings and mutation mixes). Same grammar and author for all families (DEC-32), so
+D measures template shift, not a different world.</p>
+{{ charts.recall }}
+<table>
+  <thead><tr><th>Policy</th><th class="num">Recall in-distribution</th><th class="num">Recall held-out</th><th class="num">Gap</th>
+    <th class="num">Precision in-distribution</th><th class="num">Precision held-out</th></tr></thead>
+  <tbody>
+  {% for p in d.policies %}
+  {% if 'in-distribution' in groups and 'held-out' in groups %}
+  {% set a = d.evaluation['in-distribution'].policies[p.id].caught %}
+  {% set b = d.evaluation['held-out'].policies[p.id].caught %}
+  <tr><td>{{ p.id }}</td><td class="num">{{ a.recall | fmt }}</td><td class="num">{{ b.recall | fmt }}</td>
+    <td class="num">{% if a.recall is not none and b.recall is not none %}{{ '%+.2f' | format(b.recall - a.recall) }}{% else %}–{% endif %}</td>
+    <td class="num">{{ a.precision | fmt }}</td><td class="num">{{ b.precision | fmt }}</td></tr>
+  {% endif %}
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>Review queue (top {{ d.review | length }})</h2>
+<p class="note">Ordered by severity weight × uncertainty (DEC-13). Quotes are from the redacted
+transcript; <span class="pii">&lt;PAN_1&gt;</span>-style tokens stand in for PII.</p>
+<table>
+  <thead><tr><th class="num">#</th><th>Call</th><th class="num">Priority</th><th>Top policy</th><th>Evidence</th></tr></thead>
+  <tbody>
+  {% for item in d.review %}
+  <tr><td class="num">{{ loop.index }}</td><td class="mono">{{ item.call_id }}</td>
+    <td class="num">{{ item.priority | fmt(3) }}</td><td>{{ item.top_policy or '–' }}</td>
+    <td>{% for e in item.evidence %}<div><b>{{ e.policy_id }}</b> <span class="tag {{ e.level }}">{{ e.level | replace('_', ' ') }}</span>
+      {% if e.quote %}turn {{ e.turn_idx }}: <mark>{{ e.quote | highlight }}</mark>{% else %}<span class="note">{{ e.message or 'no quote (call-level)' }}</span>{% endif %}</div>{% endfor %}</td></tr>
+  {% else %}
+  <tr><td colspan="5" class="note">The review queue is empty.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>Latency per stage</h2>
+<p class="note">Measured during this run (DEC-05), in the event loop, so a stage includes its
+wait for a free worker process. <i>rules</i> = Tier 0 + Tier 1 (one stage, DEC-57),
+<i>classifier</i> = Tier 2, <i>judge</i> = Tier 3 (only for escalated scores), <i>call</i> = the whole cascade.</p>
+{{ charts.latency }}
+<table>
+  <thead><tr><th>Stage</th><th class="num">Samples</th><th class="num">p50 (ms)</th><th class="num">p95 (ms)</th><th class="num">p99 (ms)</th></tr></thead>
+  <tbody>
+  {% for stage, row in s.latency_ms.items() %}
+  <tr><td>{{ stage }}</td><td class="num">{{ row['count'] }}</td><td class="num">{{ row.p50 | fmt }}</td><td class="num">{{ row.p95 | fmt }}</td><td class="num">{{ row.p99 | fmt }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>System invariants</h2>
+<p class="note">Read from a pytest JUnit XML file (<code>make test</code> writes one); "not run"
+means no result file was found for this report, not that the invariant fails.</p>
+<table>
+  <thead><tr><th>ID</th><th>Invariant</th><th>Test file</th><th class="num">Tests</th><th>Status</th></tr></thead>
+  <tbody>
+  {% for row in invariants %}
+  <tr><td>{{ row.id }}</td><td>{{ row.statement }}</td><td class="mono">{{ row.file }}</td>
+    <td class="num">{{ row.tests }}</td><td><span class="tag {{ row.status | replace(' ', '-') }}">{{ row.status }}</span></td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>Environment</h2>
+<dl class="env">
+{% for key, value in d.environment.items() %}
+  <dt>{{ key }}</dt><dd class="mono">{{ value }}</dd>
+{% endfor %}
+</dl>
+</body>
+</html>

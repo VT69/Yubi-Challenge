@@ -22,8 +22,8 @@ format: ## Auto-format and apply safe lint fixes
 typecheck: ## mypy --strict
 	uv run mypy src
 
-test: ## Fast suite (excludes bench and slow)
-	uv run pytest -m "not bench and not slow"
+test: ## Fast suite (excludes bench and slow); results feed the report's invariant table
+	uv run pytest -m "not bench and not slow" --junitxml=$(OUT)/junit.xml
 
 test-all: ## Everything except benchmarks, with the ci Hypothesis profile
 	HYPOTHESIS_PROFILE=ci uv run pytest -m "not bench"
@@ -38,7 +38,7 @@ generate: ## Generate a synthetic dataset
 	uv run argus generate
 
 run: ## One command: build the image and run end to end, writing to ./out
-	docker build -t $(IMAGE) .
+	docker build --build-arg ARGUS_COMMIT="$$(git rev-parse HEAD 2>/dev/null || echo unknown)" -t $(IMAGE) .
 	mkdir -p $(OUT)
 	docker run --rm --user "$$(id -u):$$(id -g)" -v "$$(pwd)/$(OUT):/app/out" $(IMAGE)
 

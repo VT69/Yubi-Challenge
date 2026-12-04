@@ -28,7 +28,7 @@ from argus.engine.pipeline import PipelineResult, run_pipeline
 from argus.engine.stages import EngineConfig
 from argus.ingest.jsonl import JsonlCallSource
 from argus.sinks.alerts import JsonlAlertSink
-from argus.sinks.metrics import MetricsSink
+from argus.sinks.metrics import LatencyRecorder, MetricsSink
 from argus.sinks.sqlite_repo import DeadLetterAdapter, SqliteRepository
 from argus.state.frequency import InMemoryFrequencyStore
 
@@ -73,9 +73,14 @@ async def _audit(settings: AuditSettings) -> dict[str, Any]:
         # Graceful drain instead of a hard stop. Not supported on Windows or off the main thread.
         with contextlib.suppress(NotImplementedError, RuntimeError):
             loop.add_signal_handler(sig, stop.set)
-    metrics = MetricsSink()
+    metrics, latency = MetricsSink(), LatencyRecorder()
+
+    def on_latency(stage: str, seconds: float) -> None:
+        metrics.observe_latency(stage, seconds)
+        latency.observe(stage, seconds)
+
     with (
-        open_engine(config, settings.workers, judge, on_latency=metrics.observe_latency) as engine,
+        open_engine(config, settings.workers, judge, on_latency=on_latency) as engine,
         AuditChain(paths.chain) as chain,
         contextlib.closing(JsonlAlertSink(paths.alerts, engine.cascade.thresholds)) as alerts,
         contextlib.closing(SqliteRepository(paths.db, chain, (alerts, metrics))) as repository,
@@ -98,7 +103,10 @@ async def _audit(settings: AuditSettings) -> dict[str, Any]:
         elapsed = time.perf_counter() - started
         summary = _summary(result, elapsed, engine.engine_version, settings.workers)
         summary.update(chain_entries=chain.seq, alerts_raised=alerts.raised,
-                       review_open=repository.review_open())  # fmt: skip
+                       review_open=repository.review_open(),
+                       latency_ms=latency.percentiles_ms(),
+                       thresholds={pid: t.model_dump() for pid, t
+                                   in sorted(engine.cascade.thresholds.items())})  # fmt: skip
         _write_lines(settings.out / "verdicts.jsonl",
                      (canonical_json(v) for v in repository.verdicts()))  # fmt: skip
         _write_lines(settings.out / "dead_letters.jsonl",
