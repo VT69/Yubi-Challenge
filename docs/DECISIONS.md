@@ -47,6 +47,8 @@ DEC-07, **Tasks affected**. Where task numbers are not fixed yet, the component 
 | DEC-37 | accepted | `FindingKind.REVIEW` forces exactly NEEDS_REVIEW; monotone, never downgrades |
 | DEC-38 | accepted | `customer_tz` accepts any string; invalid = missing for INV-01 |
 | DEC-39 | accepted | Every call from the (cap+1)-th on in a window violates the frequency cap |
+| DEC-40 | proposed | PII detection: unit runs, context-first classification, fixpoint redaction, vault never leaves `redact` |
+| DEC-41 | proposed | Zone keys must be in the pinned tzdata key list; `enrich` takes the candidate zones |
 
 ---
 
@@ -513,3 +515,46 @@ toward the total, including those that violated.
 the 5th, 6th and later calls pass, which is a silent PASS. Counting
 every placed call matches what the borrower experienced.
 **Tasks affected.** INV-02 rule, `state/` adapters, INV-02 tests.
+
+## DEC-40 — PII detection and redaction (T05)
+
+**Decision.**
+- Detection runs on the normalized view and maps spans back to original offsets. Digits are read
+  as *units* (a written group, or a spoken digit, with `double`/`triple`), and units separated
+  only by a space or hyphen (commas too between spoken digits) form a run. Commas and dots never
+  join written groups, so amounts (`1,20,000`, `5,000.50`) are never read as identifiers.
+- In a run, the longest stretch of whole units that classifies wins: account (9–18 digits within
+  40 characters after `account`/`a/c`/`acct`/`khata`) → Aadhaar (12 digits, 2–9 first,
+  Verhoeff) → card (13–19, Luhn) → mobile (10 digits from 6–9, optional 0/91/+91). The context
+  word comes first because a 12-digit account number passes Verhoeff 1 time in 10.
+- `redact` repeats until `find_pii` finds nothing, so its output is a fixpoint. Tokens are
+  `<KIND_n>`, stable per (kind, canonical value) within a call.
+- INV-06 signals: agent turns only, for PAN, Aadhaar, card and account. `final` is True for
+  PAN/Aadhaar/card (DEC-34) and False for account (context only, DEC-27). Mobile numbers are
+  redacted but are not INV-06.
+- The vault hides values from `repr`, refuses to pickle, and is dropped by `enrich`, so nothing
+  after normalization holds raw PII. `redact` lives in `normalize/redact.py`, not `pii.py`, to
+  keep modules under ~300 lines.
+
+**Why.** A run-and-stretch scanner handles every written and spoken form with one classifier,
+which is easy to explain. The fixpoint was found by the S8 property: redaction shortens text, so a
+context word can reach a number only after a first pass, and single-pass output still held an
+account number. Over-redaction is the safe direction under DPDP. Under-redaction is a breach.
+**Limitations.** Hindi digit words, PAN spelled letter by letter, and numbers split by other
+words are not detected. A `double` adjacent to a spoken number can shift how its digits are
+grouped.
+
+## DEC-41 — Timezone source and `enrich` signature (T05)
+
+**Decision.** A zone key is valid only if it is in the key list of the pinned `tzdata` package
+(598 keys in 2026f) and is then loaded with `ZoneInfo(key)`. `enrich(record, candidate_timezones)`
+takes the INV-01 candidate zones as an argument, since `normalize/` may not import `policies/`.
+The window is half-open `[start, end)`. `place_in_window` returns INSIDE_ALL / OUTSIDE_SOME /
+OUTSIDE_ALL for the INV-01 rule to map to PASS / NEEDS_REVIEW / VIOLATION (DEC-28).
+**Why.** Host zone files differ: Linux exposes `localtime` (the machine's own zone), a
+case-insensitive disk accepts `asia/kolkata`, and a bad key can raise `IsADirectoryError` or
+`OSError`, not just `ZoneInfoNotFoundError`. Checking the pinned key list first gives the same
+answer on Windows, Linux and the slim container, and never touches the filesystem for bad input.
+The policy schema uses the same check, so `localtime` can't be configured as a candidate.
+**Follow-up.** Rules data still comes from the host zone files when present. Setting
+`PYTHONTZPATH=` in the container and Makefile would make the pinned `tzdata` the only source.

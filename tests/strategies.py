@@ -18,6 +18,7 @@ from argus.domain.models import (
     Thresholds,
     Turn,
 )
+from argus.normalize.checksums import luhn_check_digit, verhoeff_check_digit
 
 IST = timezone(timedelta(hours=5, minutes=30))
 # "Mars/Olympus_Mons" is not an IANA zone: records keep it and INV-01 treats it as unknown (DEC-28).
@@ -184,3 +185,59 @@ _MESSY_ALPHABET = (
 )
 messy_texts = st.text(alphabet=_MESSY_ALPHABET, max_size=40)
 whole_rupees = st.integers(min_value=0, max_value=10**14 - 1)
+
+
+# ------------------------------------------------------------------ synthetic PII (T05)
+# Every value is generated to satisfy its format and checksum. None is copied from a real person.
+
+_DIGIT = st.sampled_from("0123456789")
+_SPOKEN_DIGITS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+
+
+def aadhaar_from(payload: str) -> str:
+    """A synthetic Aadhaar-format number: 11-digit payload + its Verhoeff check digit."""
+    return payload + verhoeff_check_digit(payload)
+
+
+def card_from(payload: str) -> str:
+    """A synthetic card-format number: payload + its Luhn check digit."""
+    return payload + luhn_check_digit(payload)
+
+
+@st.composite
+def aadhaar_numbers(draw: st.DrawFn) -> str:
+    first = draw(st.sampled_from("23456789"))
+    return aadhaar_from(first + "".join(draw(st.lists(_DIGIT, min_size=10, max_size=10))))
+
+
+@st.composite
+def card_numbers(draw: st.DrawFn) -> str:
+    length = draw(st.integers(13, 19))
+    first = draw(st.sampled_from("3456"))
+    rest = draw(st.lists(_DIGIT, min_size=length - 2, max_size=length - 2))
+    return card_from(first + "".join(rest))
+
+
+@st.composite
+def pan_numbers(draw: st.DrawFn) -> str:
+    letters = st.sampled_from("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    head = "".join(draw(st.lists(letters, min_size=3, max_size=3)))
+    holder = draw(st.sampled_from("PCHFATBLJG"))
+    digits = "".join(draw(st.lists(_DIGIT, min_size=4, max_size=4)))
+    return f"{head}{holder}{draw(letters)}{digits}{draw(letters)}"
+
+
+@st.composite
+def spoken_forms(draw: st.DrawFn, digits: str) -> str:
+    """One way a number might be written or read out: plain, grouped, hyphenated, full-width,
+    or spoken digit by digit."""
+    style = draw(st.sampled_from(["plain", "groups", "hyphens", "fullwidth", "spoken"]))
+    if style == "groups":
+        return " ".join(digits[i : i + 4] for i in range(0, len(digits), 4))
+    if style == "hyphens":
+        return "-".join(digits[i : i + 4] for i in range(0, len(digits), 4))
+    if style == "fullwidth":
+        return "".join(chr(0xFF10 + int(d)) for d in digits)
+    if style == "spoken":
+        return " ".join(_SPOKEN_DIGITS[int(d)] for d in digits)
+    return digits

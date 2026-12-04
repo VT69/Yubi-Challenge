@@ -178,6 +178,7 @@ def test_calling_window_accepts_end_flag_and_candidate_zones() -> None:
     [
         (["Asia/Calcutta_Typo"], "not a valid IANA time zone"),
         (["../etc/passwd"], "not a valid IANA time zone"),
+        (["localtime"], "not a valid IANA time zone"),  # the host's zone (DEC-41)
         ([""], "not a valid IANA time zone"),
         ([], "candidate_timezones"),
         (["Asia/Kolkata", "Asia/Kolkata"], "duplicate entries"),

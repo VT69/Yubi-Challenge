@@ -7,11 +7,11 @@ import re
 from datetime import time
 from pathlib import PurePosixPath
 from typing import Annotated
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import AfterValidator, BeforeValidator, Field, JsonValue, StrictInt, StrictStr
 
 from argus.domain.enums import EventKind
+from argus.normalize.timezone import load_zone
 
 # semver.org 2.0.0: MAJOR.MINOR.PATCH, no leading zeros, optional -prerelease and +build.
 _IDENT = r"(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)"
@@ -61,10 +61,9 @@ def _check_signal_ref(value: str) -> str:
 
 
 def _check_iana_zone(value: str) -> str:
-    try:
-        ZoneInfo(value)
-    except (ZoneInfoNotFoundError, ValueError) as exc:
-        raise ValueError(f"{value!r} is not a valid IANA time zone") from exc
+    """Same check as INV-01 at run time: a key the pinned tzdata ships ("localtime" is not one)."""
+    if load_zone(value) is None:
+        raise ValueError(f"{value!r} is not a valid IANA time zone")
     return value
 
 
