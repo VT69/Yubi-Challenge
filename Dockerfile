@@ -1,9 +1,9 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 # Base image pinned by digest for reproducible builds. Update with: make pin-base
 ARG PYTHON_IMAGE=python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
-# Must match the uv version that produced uv.lock.
-ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.11.32
+# Must match the uv version that produced uv.lock; pinned by digest like the base image.
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.11.32@sha256:df4cae8f3a96d175e2e5f992e597550000edbe78fdc2594d5cd8de1a217f504c
 
 FROM ${UV_IMAGE} AS uv
 
@@ -46,6 +46,9 @@ RUN mkdir -p /app/out && chown argus:argus /app/out
 COPY policies ./policies
 COPY models ./models
 COPY data/sample ./data/sample
+# COPY keeps the host's file modes; a strict umask or ACL on the checkout would leave the
+# non-root user unable to read these, so make them world-readable here.
+RUN chmod -R a+rX /app/policies /app/models /app/data
 
 # Shown in the report's environment block; there is no .git inside the image.
 ARG ARGUS_COMMIT=unknown

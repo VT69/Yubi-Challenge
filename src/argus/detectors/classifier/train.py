@@ -1,7 +1,8 @@
 """Training, calibration, thresholds and evaluation for the Tier 2 heads.
 
 Data comes in as normalized calls plus ground-truth (policy, agent turn) pairs; this module never
-sees the generator, its families or its label type (CLAUDE.md §4). The CLI builds the datasets.
+sees the generator, its families or its label type (docs/CONTRIBUTING.md §1). The CLI builds
+the datasets.
 
 Steps, per semantic policy:
 1. Fit TF-IDF on the training windows and a logistic-regression head (balanced classes, fixed

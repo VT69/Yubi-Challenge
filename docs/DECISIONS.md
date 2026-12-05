@@ -93,7 +93,7 @@ store, and keeps the dependency arrow `engine → state`, never `policies → st
 
 ## DEC-02 — Ports live in `domain/ports.py`
 
-**Decision.** `typing.Protocol` ports go in `src/argus/domain/ports.py`. This overrides CLAUDE.md §4
+**Decision.** `typing.Protocol` ports go in `src/argus/domain/ports.py`. This overrides CONTRIBUTING.md §1
 ("ports are defined in the package that consumes them").
 **T02 scope.** The module is created empty (docstring only). Each port is added by the task that
 first needs it, so no interface is frozen before something uses it.
@@ -215,7 +215,7 @@ same `input_hash` (S5).
 **Decision.** `canonical_json(model)` = `model.model_dump(mode="json")` →
 `json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)` → UTF-8
 bytes. `input_hash(record)` = sha256 hex of that. A golden-hash unit test pins the format.
-**Why.** This is the CLAUDE.md §5 canonical form. `allow_nan=False` keeps the output strict JSON.
+**Why.** This is the CONTRIBUTING.md §2 canonical form. `allow_nan=False` keeps the output strict JSON.
 Changing the format changes every idempotency key, so it requires a `schema_version` bump.
 
 ## DEC-16 — Field shapes chosen in T02
@@ -710,7 +710,7 @@ structured event, so DEC-27 allows final; the generator labels it a violation.
   model, so `state/` can produce it without importing `policies/`.
 - The `Detector` protocol and `DetectionContext` live in `policies/rules/base.py`, not
   `domain/ports.py`. Their signatures name `NormalizedCall` and `TextSignal`, and `domain` may
-  not import `normalize` or `policies` (CLAUDE.md §4). `detectors/` (Tiers 1–3) may import
+  not import `normalize` or `policies` (CONTRIBUTING.md §1). `detectors/` (Tiers 1–3) may import
   `policies`, so it can implement the same protocol.
 - `DetectionContext.contacts` holds one `ContactCounts(zone, prior_day, prior_week)` per zone the
   call is judged in. This is DEC-01's `prior_contacts_day/week`, made per-zone so INV-02 can use
@@ -1064,7 +1064,7 @@ calls/day, 70× the 100k target.
 (tamper-evident, exactly once) and S8 (no PII at rest) provable, with crash points named.
 **Tasks affected.** T13; T14 (report reads the store and `metrics.prom`); T16 (per-tier
 latency inside the worker process, if wanted).
-**Follow-ups.** `engine/audit.py` wires concrete adapters (as in T12); CLAUDE.md §4 puts wiring
+**Follow-ups.** `engine/audit.py` wires concrete adapters (as in T12); CONTRIBUTING.md §1 puts wiring
 in `cli.py` only, so moving it there is a candidate cleanup.
 
 ## DEC-59 — End-to-end run and report (T14)

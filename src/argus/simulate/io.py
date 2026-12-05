@@ -34,7 +34,7 @@ def read_labels(path: Path) -> list[CallLabels]:
 
 
 def _write_lines(path: Path, lines: Iterable[bytes]) -> None:
-    # Binary mode: "\n" endings on every OS (LF everywhere, CLAUDE.md §3).
+    # Binary mode: "\n" endings on every OS (LF everywhere, enforced by .gitattributes).
     with path.open("wb") as handle:
         for line in lines:
             handle.write(line + b"\n")
