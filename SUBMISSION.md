@@ -62,8 +62,8 @@ tests: window boundaries, unknown zones, invalid UTF-8, injection.
 One `argus bench` run (`out/bench.json`), 2-core AMD EPYC 7763, Python 3.12.3. Main set: seed
 3700, 2,000 calls (A–C plus held-out D), 50.9% violating.
 
-- **Latency per call:** p50 11.0 ms, p95 19.6 ms, p99 27.3 ms.
-- **Throughput** (with storage): 61.3 calls/s on 1 worker, 74.2 on 2: 53× the 1.16/s average,
+- **Latency per call:** p50 10.7 ms, p95 17.3 ms, p99 23.4 ms.
+- **Throughput** (with storage): 60.0 calls/s on 1 worker, 73.8 on 2: 52× the 1.16/s average,
   5× a ~12/s peak.
 - **Invariants:** INV-01…07 caught recall 100%, in-distribution and held-out; hybrid INV-08
   65.8% → 22.5%; zero false VIOLATIONs.
@@ -76,17 +76,17 @@ One `argus bench` run (`out/bench.json`), 2-core AMD EPYC 7763, Python 3.12.3. M
   calls, clean/realistic; sole source bracketed): abuse 18.9/17.8 (15.1/13.6), threats 9.4/10.5
   (7.0/7.6), unknown zone 4.2/3.7 (2.7/2.4), others ≤ 2.4 each, INV-04 template miss 0/0.2, errors
   0. Assumed: compliant calls log `AI_DISCLOSED`; 4% lack a valid zone (reviewed by design).
-- **`make run`:** 103 s, fresh clone, no build cache.
+- **`make run`:** 146 s, fresh clone, no build cache.
 
 ## 7. Trade-Off Analysis & Scalability Limits
 
-The operating point (§2, §4) cut realistic review from 97.6% to 32.6%. It stays high (§6): the
-threat head sits under its recall floor, and the abuse head (0.0% of fresh clean A–C, 18.9% of clean
-D) keys on casual words from two training insults ("like", "pay up", "don't"); rewriting them clears
-all 378 flags. Nothing was tuned on D (`scripts/pol02_diagnostic.py` reproduces this); in
-production, more varied training phrasing and review-queue labels feed retraining; demotion means
-the head never convicts. Data is synthetic; at 10× load the limits are reviewers, LLM spend and the
-single SQLite writer.
+With the operating point (§2, §4) realistic review is 32.6%, still high (§6): the threat head sits
+under its recall floor, and the abuse head (0.0% of fresh clean A–C, 18.9% of clean D) keys on
+casual words from two training insults ("like", "pay up", "don't"); rewriting them clears all 378
+flags. Nothing was tuned on D (`scripts/pol02_diagnostic.py` reproduces this); in production, more
+varied training phrasing and review-queue labels feed retraining; demotion means the head never
+convicts. Data is synthetic; at 10× load the limits are reviewers, LLM spend and the single SQLite
+writer.
 
 ## 8. AI Assistance Audit Log
 
