@@ -3,9 +3,10 @@
 This module is the composition root: the only place that wires concrete adapters together.
 """
 
+import dataclasses
 from collections import Counter
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 
@@ -23,6 +24,7 @@ from argus.policies.schema import (
 
 if TYPE_CHECKING:
     from argus.detectors.classifier.train import HeadSpec, LabelledCall
+    from argus.policies.lexicons import Lexicon
     from argus.simulate.generator import GeneratorConfig
 
 app = typer.Typer(
@@ -197,12 +199,25 @@ def bench(
     calibration_calls: Annotated[
         int, typer.Option("--calibration-calls", min=1, help="Labelled calls per ECE group.")
     ] = 2000,
+    realistic_calls: Annotated[
+        int, typer.Option("--realistic-calls", min=1, help="Family-D calls at ~4% prevalence.")
+    ] = 4000,
+    clean_calls: Annotated[
+        int, typer.Option("--clean-calls", min=1, help="Family-D calls with no violation.")
+    ] = 2000,
+    demotion_calls: Annotated[
+        int, typer.Option("--demotion-calls", min=1, help="Family-D calls for the demotion check.")
+    ] = 3000,
+    curve_calls: Annotated[
+        int, typer.Option("--curve-calls", min=1, help="Family-D calls for recall/review curves.")
+    ] = 3000,
     policies: PolicyPath = DEFAULT_PACK,
     models: Annotated[Path, typer.Option("--models", help="Trained Tier 2 artifacts.")] = Path(
         "models"
     ),
 ) -> None:
-    """Reproducible benchmarks: latency, throughput, detection, calibration, operations."""
+    """Reproducible benchmarks: latency, throughput, detection, calibration, operations at three
+    prevalences, and the precision-floor demotion check."""
     import time
 
     from argus.benchmark import BenchConfig, run_bench
@@ -219,7 +234,9 @@ def bench(
     config = BenchConfig(latency_calls=latency_calls, repeats=repeats,
                          throughput_calls=throughput_calls,
                          throughput_repeats=throughput_repeats, worker_counts=counts,
-                         calibration_calls=calibration_calls)  # fmt: skip
+                         calibration_calls=calibration_calls, realistic_calls=realistic_calls,
+                         clean_calls=clean_calls, demotion_calls=demotion_calls,
+                         curve_calls=curve_calls)  # fmt: skip
     generator = _generator_config(pack, n=n, seed=seed, families=("A", "B", "C", "D"))
 
     def labelled(size: int, families: tuple[str, ...], group_seed: int) -> "list[LabelledCall]":
@@ -324,15 +341,19 @@ def train(
     policies: PolicyPath = DEFAULT_PACK,
 ) -> None:
     """Train the Tier 2 heads on families A+B, calibrate on C, evaluate on D (DEC-22 seeds)."""
+    from argus.bench_curves import recall_review_curves
     from argus.detectors.classifier.artifacts import write_artifacts
     from argus.detectors.classifier.train import evaluate, fit, thresholds
     from argus.errors import TrainingError
 
     pack = load_pack(policies)
     specs = _head_specs(pack)
-    roles = {name: _labelled(pack, n, *plan) for name, plan in TRAINING_PLAN.items()}
+    # Abuse hard negatives only where the model learns and calibrates, never in D (DEC-70).
+    roles = {name: _labelled(pack, n, *plan, abuse_negatives=name != "evaluation")
+             for name, plan in TRAINING_PLAN.items()}  # fmt: skip
     try:
-        model = fit(roles["train"], roles["calibration"], specs, seed=TRAINING_PLAN["train"][1])
+        model = fit(roles["train"], roles["calibration"], specs, seed=TRAINING_PLAN["train"][1],
+                    lexicons=_head_lexicons(policies, pack))  # fmt: skip
         cuts = thresholds(model, roles["calibration"], specs)
     except TrainingError as exc:
         typer.echo(f"argus train: {exc}", err=True)
@@ -347,7 +368,8 @@ def train(
             for name, (families, seed) in TRAINING_PLAN.items()
         }
     }
-    sha = write_artifacts(model, out, cuts, metrics, provenance)
+    curves = recall_review_curves(model, roles["evaluation"], cuts)
+    sha = write_artifacts(model, out, cuts, metrics, provenance, curves)
     typer.echo(
         f"wrote {out}/classifier.joblib (sha256 {sha[:12]}...), thresholds.json, MODEL_CARD.md"
     )
@@ -361,10 +383,71 @@ def train(
 
 # role -> (template families, seed); seeds from the disjoint DEC-22 ranges.
 TRAINING_PLAN: dict[str, tuple[tuple[str, ...], int]] = {
+    # E and F are not used by the shipped model: the candidate trained with them was rejected
+    # (DEC-71). `argus tune` still uses them.
     "train": (("A", "B"), 1000),
     "calibration": (("C",), 2000),
     "evaluation": (("D",), 3000),
 }
+
+
+# The C-only selection plan (DEC-71). D appears nowhere: `tune` refuses a plan that has it.
+TUNING_PLAN: dict[str, tuple[tuple[str, ...], int]] = {
+    "train": (("A", "B", "E", "F"), 1000),
+    "threshold_fit": (("A", "B", "E", "F"), 1300),
+    "selection": (("C",), 2500),
+}
+
+
+def _head_lexicons(policies: Path, pack: PolicyRegistry) -> "list[Lexicon]":
+    """The lexicons of the Tier 2 policies: Tier 1 domain lists reused as features (DEC-71)."""
+    from argus.policies.lexicons import load_lexicons
+
+    paths = sorted({path for p in pack.values() if isinstance(p, ClassifierPolicy)
+                    for path in p.lexicons})  # fmt: skip
+    return list(load_lexicons(policies, pack).for_paths(paths))
+
+
+@app.command()
+def tune(
+    out: OutDir = Path("out"),
+    n: Annotated[int, typer.Option("--n", min=100, help="Calls per dataset role.")] = 3000,
+    policies: PolicyPath = DEFAULT_PACK,
+) -> None:
+    """Select Tier 2 features and regularization on family C only (DEC-71) -> tune.json."""
+    import json
+
+    from argus.detectors.classifier.features import FeatureParams
+    from argus.detectors.classifier.tune import Candidate, coordinate_descent, evaluate_candidate
+
+    held_out = [role for role, (families, _) in TUNING_PLAN.items() if "D" in families]
+    if held_out:
+        raise typer.BadParameter(f"the held-out family D is in tuning roles {held_out}")
+    pack = load_pack(policies)
+    specs = _head_specs(pack)
+    lexicons = _head_lexicons(policies, pack)
+    data = {name: _labelled(pack, n, *plan, abuse_negatives=True)
+            for name, plan in TUNING_PLAN.items()}  # fmt: skip
+
+    def run(candidate: Candidate) -> dict[str, Any]:
+        result = evaluate_candidate(candidate, data["train"], data["threshold_fit"],
+                                    data["selection"], specs, lexicons,
+                                    seed=TUNING_PLAN["train"][1])  # fmt: skip
+        typer.echo(f"  C={candidate.logistic_c} {candidate.params} -> clean any "
+                   f"{result['clean_flag_rate_any_head']:.3f}, mean recall "
+                   f"{result['mean_recall']:.3f}, feasible {result['feasible']}")  # fmt: skip
+        return result
+
+    best, trials = coordinate_descent(run, Candidate(FeatureParams()))
+    out.mkdir(parents=True, exist_ok=True)
+    document = {"plan": {k: {"families": list(f), "seed": s, "n": n}
+                         for k, (f, s) in TUNING_PLAN.items()},
+                "selected": {"logistic_c": best.logistic_c,
+                             "params": dataclasses.asdict(best.params)},
+                "trials": trials}  # fmt: skip
+    (out / "tune.json").write_text(json.dumps(document, indent=2, sort_keys=True) + "\n",
+                                   encoding="utf-8")  # fmt: skip
+    typer.echo(f"selected: C={best.logistic_c} {best.params} -> {out}/tune.json")
 
 
 def _fmt(value: float | None) -> str:
@@ -375,14 +458,30 @@ def _head_specs(pack: PolicyRegistry) -> "list[HeadSpec]":
     from argus.detectors.classifier.train import HeadSpec
 
     return [
-        HeadSpec(p.id, p.version, p.head, p.alpha, p.review_budget, p.precision_floor)
+        HeadSpec(
+            p.id,
+            p.version,
+            p.head,
+            p.alpha,
+            p.review_budget,
+            p.precision_floor,
+            p.tau_low_rule,
+            p.clean_review_budget,
+        )
         for p in sorted(pack.values(), key=lambda p: p.id)
         if isinstance(p, ClassifierPolicy)
     ]
 
 
+TRAINING_ABUSE_NEGATIVE_RATE = 0.15
+
+
 def _labelled(
-    pack: PolicyRegistry, n: int, families: tuple[str, ...], seed: int
+    pack: PolicyRegistry,
+    n: int,
+    families: tuple[str, ...],
+    seed: int,
+    abuse_negatives: bool = False,
 ) -> "list[LabelledCall]":
     """Generate and normalize one dataset; a label becomes (policy, the agent turn it scores)."""
     from argus.detectors.classifier.train import LabelledCall
@@ -392,7 +491,10 @@ def _labelled(
 
     heads = {s.policy_id for s in _head_specs(pack)}
     result = []
-    for generated in run_generator(_generator_config(pack, n=n, seed=seed, families=families)):
+    config = _generator_config(pack, n=n, seed=seed, families=families)
+    if abuse_negatives:
+        config = dataclasses.replace(config, abuse_negative_rate=TRAINING_ABUSE_NEGATIVE_RATE)
+    for generated in run_generator(config):
         call = enrich(generated.record, ZONES)
         agent_turns = [t.idx for t in generated.record.turns if t.speaker == "agent"]
         positives = set()
@@ -403,7 +505,7 @@ def _labelled(
             turn = next((i for i in agent_turns if i >= label.turn_idx), None)
             if turn is not None:
                 positives.add((label.policy_id, turn))
-        result.append(LabelledCall(call, frozenset(positives)))
+        result.append(LabelledCall(call, frozenset(positives), clean=not generated.labels.violated))
     return result
 
 

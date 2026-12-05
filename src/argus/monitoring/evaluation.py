@@ -6,6 +6,8 @@ production code does not depend on `simulate/`.
 Two operating points per policy (consistent with the Tier 2 training report, DEC-23):
 - caught:    a finding for the policy forces at least NEEDS_REVIEW (a human will see it);
 - convicted: a finding for the policy forces VIOLATION on its own (no human needed).
+- would_convict: as convicted, but ignoring precision-floor demotion (DEC-67): what a demoted
+  head would convict. It is the evidence the demotion is judged on.
 A call is a positive for a policy when the ground truth says the call violates it.
 """
 
@@ -40,6 +42,9 @@ class Counts:
         }  # fmt: skip
 
 
+OPERATING_POINTS = ("caught", "convicted", "would_convict")
+
+
 def flagged(verdict: CallVerdict, thresholds: Mapping[str, Thresholds], floor: Verdict) -> set[str]:
     """Policies with a finding that by itself forces at least `floor` on this call."""
     return {f.policy_id for f in verdict.findings if finding_verdict(f, thresholds) >= floor}
@@ -56,6 +61,7 @@ def evaluate(
 
     Only calls present in `truth` are scored; each call belongs to one group (plus "all").
     """
+    uncapped = {pid: t.model_copy(update={"review_only": False}) for pid, t in thresholds.items()}
     tallies: dict[str, dict[str, dict[str, list[int]]]] = {}
     verdict_counts: dict[str, dict[str, int]] = {}
     for verdict in verdicts:
@@ -64,13 +70,14 @@ def evaluate(
         positives = truth[verdict.call_id]
         caught = flagged(verdict, thresholds, Verdict.NEEDS_REVIEW)
         convicted = flagged(verdict, thresholds, Verdict.VIOLATION)
+        would = flagged(verdict, uncapped, Verdict.VIOLATION)
         for group in ("all", groups[verdict.call_id]):
             counts = verdict_counts.setdefault(group, {v.value: 0 for v in Verdict})
             counts[verdict.verdict.value] += 1
             per_policy = tallies.setdefault(group, {})
             for pid in policies:
-                row = per_policy.setdefault(pid, {"caught": [0, 0, 0], "convicted": [0, 0, 0]})
-                for name, hits in (("caught", caught), ("convicted", convicted)):
+                row = per_policy.setdefault(pid, {name: [0, 0, 0] for name in OPERATING_POINTS})
+                for name, hits in zip(OPERATING_POINTS, (caught, convicted, would), strict=True):
                     _tally(row[name], pid in positives, pid in hits)
     result: dict[str, Any] = {}
     for group in sorted(tallies):
@@ -82,6 +89,7 @@ def evaluate(
                     "positives": row["caught"][0] + row["caught"][2],
                     "caught": Counts(*row["caught"]).summary(),
                     "convicted": Counts(*row["convicted"]).summary(),
+                    "would_convict": Counts(*row["would_convict"]).summary(),
                 }
                 for pid, row in sorted(tallies[group].items())
             },

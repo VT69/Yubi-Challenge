@@ -183,10 +183,15 @@ class Finding(_Frozen):
 
 
 class Thresholds(_Frozen):
-    """Per-policy decision band (ARCHITECTURE §4.4): review in [tau_low, tau_high)."""
+    """Per-policy decision band (ARCHITECTURE §4.4): review in [tau_low, tau_high).
+
+    `review_only` caps the band at NEEDS_REVIEW: a score at or above tau_high still goes to a
+    human, never to an automatic VIOLATION (precision-floor demotion, DEC-67).
+    """
 
     tau_low: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
     tau_high: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    review_only: bool = False
 
     @model_validator(mode="after")
     def _ordered(self) -> Self:

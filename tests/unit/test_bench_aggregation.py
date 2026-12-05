@@ -35,14 +35,18 @@ def test_throughput_speedup_is_relative_to_one_worker() -> None:
 
 
 def test_markdown_restates_the_measured_numbers() -> None:
-    caught = {"precision": 0.5, "precision_ci": [0.2, 0.8], "recall": 0.9,
-              "recall_ci": [0.6, 0.98], "f1": 0.643}  # fmt: skip
+    caught = {"tp": 9, "fp": 9, "fn": 1, "precision": 0.5, "precision_ci": [0.2, 0.8],
+              "recall": 0.9, "recall_ci": [0.6, 0.98], "f1": 0.643}  # fmt: skip
     row = {"positives": 10, "caught": caught, "convicted": caught}
+    ops = {"verdicts": {"PASS": 1, "NEEDS_REVIEW": 5, "VIOLATION": 4}, "needs_review_rate": 0.5,
+           "needs_review_ci": [0.2, 0.8], "violation_rate": 0.4, "violation_ci": [0.1, 0.7],
+           "escalation_rate": 0.3, "escalation_ci": [0.1, 0.6],
+           "judge_requests_per_call": 0.4}  # fmt: skip
     result = {
         "environment": {"generated_at": "t", "commit": "abc123", "os": "os", "cpu": "cpu",
                         "logical_cores": 2, "ram": "1 GiB", "python": "3.12", "argus": "0.1",
                         "dataset": {"seed": 3700, "calls": 10, "families": ["A", "D"],
-                                    "held_out": ["D"]},
+                                    "held_out": ["D"], "prevalence": 0.5},
                         "config": {"latency_calls": 7, "repeats": 3, "throughput_calls": 7,
                                    "throughput_repeats": 1}},
         "latency_ms": _latency([_run(1.234)]),
@@ -52,10 +56,12 @@ def test_markdown_restates_the_measured_numbers() -> None:
                                      for g in ("in-distribution", "held-out")}},
         "calibration": {"POL-01": {g: {"ece": 0.0123, "positive_windows": 4}
                                    for g in ("in-distribution", "held-out")}},
-        "operations": {"calls": 10, "verdicts": {"PASS": 1}, "needs_review_rate": 0.5,
-                       "needs_review_ci": [0.2, 0.8], "judge": "mock judge, offline",
-                       "judge_requests": 4, "judge_requests_per_call": 0.4,
-                       "calls_with_a_judge_finding": 1},
+        "operations": ops,
+        "scenarios": {"realistic": {**ops, "seed": 3730, "calls": 10, "prevalence": 0.04,
+                                    "policies": {"POL-01": row}}},
+        "demotion": {"seed": 3800, "calls": 30, "heads": {"POL-02": {
+            "tp": 34, "fp": 543, "precision": 0.0589, "precision_low": 0.0421, "floor": 0.9,
+            "review_only": True, "consistent": True}}},
     }  # fmt: skip
     markdown = render_markdown(result)
     assert "`abc123`" in markdown and "seed 3700, 10 calls" in markdown
@@ -67,4 +73,7 @@ def test_markdown_restates_the_measured_numbers() -> None:
     )
     assert "| POL-01 | 90.0% | 90.0% | +0.0 pp |" in markdown
     assert "| POL-01 | 0.0123 | 0.0123 | 4 / 4 |" in markdown
-    assert "0.400 (4 requests)" in markdown
+    assert "| main (A-D) | 3700 | 10 | 50.0% | 1 / 5 / 4 | 50.0% [20.0, 80.0] |" in markdown
+    assert "| realistic (D) | 3730 | 10 | 4.0% | 1 / 5 / 4 |" in markdown
+    assert "30.0% [10.0, 60.0] | 0.400 |" in markdown  # escalation rate, requests per call
+    assert "| POL-02 | 34 / 543 | 5.9% | 0.042 | 0.9 | True | yes |" in markdown

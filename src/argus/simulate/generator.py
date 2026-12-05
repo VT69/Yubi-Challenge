@@ -15,7 +15,7 @@ from argus.domain.models import AccountSnapshot, CallRecord, ConsentSnapshot
 from argus.simulate.assemble import assemble, label_for, segment_labels
 from argus.simulate.grammar import Phraser, build_call
 from argus.simulate.metadata import Slot, frequency_violations, outside_window, schedule
-from argus.simulate.model import CallLabels, Label
+from argus.simulate.model import CallDraft, CallLabels, Label, Segment
 from argus.simulate.mutators import PROFILES, mutate
 from argus.simulate.templates import FAMILIES
 from argus.simulate.violations import (
@@ -39,6 +39,9 @@ class GeneratorConfig:
     families: tuple[str, ...] = ("A", "B", "C")
     rates: Mapping[str, float] = field(default_factory=lambda: dict(DEFAULT_RATES))
     hard_negative_rate: float = 0.15
+    # Training-only hard negatives for the abuse head (DEC-70). 0 = off, and then no random
+    # draw is made, so every dataset generated before this field existed is byte-identical.
+    abuse_negative_rate: float = 0.0
     window: tuple[time, time] = (time(8), time(19))
     max_per_day: int = 3
     max_per_week: int = 7
@@ -111,6 +114,8 @@ def _call(config: GeneratorConfig, slot: Slot) -> GeneratedCall:
     say = Phraser(rng, FAMILIES[family], borrower.name, borrower.lender, profile.amount_styles)
     draft = build_call(plan, say, account)
     apply_overlays(draft, plan, say)
+    if config.abuse_negative_rate > 0:
+        _add_abuse_negative(draft, family, config, slot.index)
     mutate(draft, rng, profile)
     assembled = assemble(
         draft,
@@ -138,6 +143,22 @@ def _call(config: GeneratorConfig, slot: Slot) -> GeneratedCall:
         negatives=tuple(_sorted(segment_labels(draft, assembled, "negative"))),
     )
     return GeneratedCall(assembled.record, _with(result, labels))
+
+
+def _add_abuse_negative(draft: CallDraft, family: str, config: GeneratorConfig, index: int) -> None:
+    """With probability abuse_negative_rate, a benign sentence that shares words with the
+    training abuse phrases joins a random agent turn, tagged as a POL-02 hard negative. It draws
+    from its own seeded stream, so the call's plan and labels are unchanged (the mutations after
+    it shift, since they walk over the added words)."""
+    digest = hashlib.blake2b(f"{config.seed}:{index}".encode(), digest_size=8,
+                             person=b"argus-abuse-neg").digest()  # fmt: skip
+    rng = random.Random(int.from_bytes(digest, "big"))  # noqa: S311 (seeded simulation)
+    if rng.random() >= config.abuse_negative_rate:
+        return
+    agent = [turn for turn in draft.turns if turn.speaker == "agent"]
+    if agent:
+        text = rng.choice(FAMILIES[family]["benign_abuse"])
+        rng.choice(agent).sentences.append([Segment(text, negative="POL-02")])
 
 
 def _with(labels: CallLabels, extra: Sequence[Label]) -> CallLabels:

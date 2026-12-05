@@ -85,6 +85,12 @@ TEMPLATES: dict[str, tuple[str, ...]] = {
         "This call is recorded for legal purposes.",
         "As a legal requirement, we record all calls.",
     ),
+    # Benign uses of the training abuse phrases' own words ("like", "up", "don't", "time"):
+    # hard negatives for the abuse head, used only when abuse_negative_rate > 0 (DEC-70).
+    "benign_abuse": (
+        "Don't hesitate to ask if anything is unclear.",
+        "Just let me pull up your account, it will not take long.",
+    ),
     # ---- customer
     "answer": ("Haan, bol raha hoon.", "Yes yes, tell me."),
     "wrong_person": ("Wrong number hai.", "Koi {name} nahi hai yahan."),

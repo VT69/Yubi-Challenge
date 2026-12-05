@@ -44,6 +44,7 @@ class ReportInput:
     chain: Mapping[str, Any]  # ok, entries, first_bad_seq, reason
     environment: Mapping[str, Any]
     invariants: Sequence[Mapping[str, Any]] = field(default_factory=tuple)
+    curves: Mapping[str, Any] = field(default_factory=dict)  # from the model's thresholds.json
 
 
 def highlight(quote: str) -> Markup:
@@ -131,6 +132,7 @@ def render(data: ReportInput) -> str:
         "verdicts": _trusted_svg(svg.stacked_verdicts(verdict_rows)),
         "recall": _trusted_svg(svg.interval_dots(recall_rows, "Recall (caught), Wilson 95% CI")),
         "latency": _trusted_svg(svg.latency_bars(data.summary.get("latency_ms", {}))),
+        "curves": _trusted_svg(svg.recall_review_curve(data.curves)) if data.curves else None,
     }
     template = env.get_template("report.html.j2")
     return template.render(d=data, groups=groups, charts=charts,

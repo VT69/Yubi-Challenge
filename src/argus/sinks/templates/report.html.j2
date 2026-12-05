@@ -115,6 +115,25 @@ D measures template shift, not a different world.</p>
   </tbody>
 </table>
 
+{% if charts.curves %}
+<h2>Recall vs review rate per head</h2>
+<p class="note">Held-out family D, per-call max score (DEC-70). x: the share of clean calls a
+head sends to review; y: its recall. The ringed dot is the threshold in use: CRITICAL heads
+(POL-01, POL-04) keep a recall floor, the others a 1% clean-call review budget set on calibration
+data, so their held-out point can drift from 1%.</p>
+{{ charts.curves }}
+<table>
+  <thead><tr><th>Head</th><th>Rule</th><th class="num">tau_low</th><th class="num">Clean calls flagged</th><th class="num">Recall</th></tr></thead>
+  <tbody>
+  {% for pid, c in d.curves | dictsort %}
+  <tr><td>{{ pid }}</td><td>{{ c.rule | replace('_', ' ') }}</td><td class="num">{{ c.operating_point.tau_low | fmt(4) }}</td>
+    <td class="num">{{ c.operating_point.clean_flag_rate | fmt(3) }}</td>
+    <td class="num">{{ c.operating_point.recall | fmt }} <span class="ci">{{ c.operating_point.recall_ci | ci }}</span></td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
 <h2>Review queue (top {{ d.review | length }})</h2>
 <p class="note">Ordered by severity weight × uncertainty (DEC-13). Quotes are from the redacted
 transcript; <span class="pii">&lt;PAN_1&gt;</span>-style tokens stand in for PII.</p>

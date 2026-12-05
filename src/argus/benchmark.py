@@ -10,8 +10,11 @@ that is removed afterwards; only bench.json, BENCHMARKS.md and the reliability S
 - Throughput: steady-state calls/s of the full pipeline (ingest -> engine -> SQLite, audit log)
   per worker count; pool start-up and model loading are excluded (`audit_file` times only the
   stream). Median and IQR across `throughput_repeats` runs.
-- Detection and operations: one run on the whole dataset, scored like `argus run`; then the
-  same data with the mock judge on, to count judge requests (escalations).
+- Detection and operations: one run on the whole dataset, scored like `argus run`. LLM
+  escalation is counted with the engine's routing rule on that run (DEC-68), not a judge run.
+- Scenarios (bench_scenarios.py): realistic ~4% prevalence and clean-only, both held-out
+  family D, plus the demotion evidence set and a check of the pack's review_only flags.
+- Curves (bench_curves.py): recall vs clean-call review rate per head on fresh family D.
 - Calibration: window-level ECE and reliability bins per Tier 2 head, on fresh labelled calls
   from the training families (A-C) and from the held-out family D.
 """
@@ -25,19 +28,20 @@ from typing import Any
 
 import numpy as np
 
+from argus.bench_curves import recall_review_curves
+from argus.bench_scenarios import demotion_check, prevalence, run_scenario, scenarios
+from argus.bench_scenarios import operations as scenario_operations
 from argus.detectors.classifier.model import load_model
 from argus.detectors.classifier.thresholds import expected_calibration_error, reliability
 from argus.detectors.classifier.train import LabelledCall, window_labels
-from argus.domain.enums import Tier, Verdict
-from argus.domain.models import CallVerdict
-from argus.domain.stats import wilson
+from argus.domain.models import Thresholds
 from argus.engine.audit import AuditSettings, audit_file
 from argus.environment import environment
 from argus.runner import HELD_OUT, default_workers, score_run
 from argus.simulate.generator import GeneratorConfig, generate
 from argus.simulate.io import write_dataset
 from argus.sinks.bench_markdown import render_markdown
-from argus.sinks.svg import reliability_diagram
+from argus.sinks.svg import recall_review_curve, reliability_diagram
 
 # (n, families, seed) -> labelled calls; built by the CLI, which owns generator -> label mapping.
 LabelledFactory = Callable[[int, tuple[str, ...], int], Sequence[LabelledCall]]
@@ -52,6 +56,10 @@ class BenchConfig:
     throughput_repeats: int = 3
     worker_counts: tuple[int, ...] = (1, 2, 4, 8)
     calibration_calls: int = 2000
+    realistic_calls: int = 4000
+    clean_calls: int = 2000
+    demotion_calls: int = 3000
+    curve_calls: int = 3000
 
 
 def run_bench(
@@ -68,9 +76,8 @@ def run_bench(
         work = Path(tmp)
         calls_path, labels_path = write_dataset(generate(generator), work / "data")
 
-        def audit(name: str, path: Path, workers: int, llm: str = "off") -> dict[str, Any]:
-            settings = AuditSettings(path, work / name, pack_path, model_dir, workers, llm=llm)
-            return audit_file(settings)
+        def audit(name: str, path: Path, workers: int) -> dict[str, Any]:
+            return audit_file(AuditSettings(path, work / name, pack_path, model_dir, workers))
 
         audit("warmup", _head(calls_path, config.warmup_calls, work), 0)
         latency = _latency([
@@ -85,10 +92,25 @@ def run_bench(
         summary = audit("detection", calls_path, workers)
         evaluation, verdicts, _, policies = score_run(work / "detection", summary,
                                                       labels_path, pack_path)  # fmt: skip
-        mock = audit("mock-judge", calls_path, workers, llm="mock")
-        operations = _operations(summary, mock, work / "mock-judge" / "verdicts.jsonl")
+        thresholds = {pid: Thresholds.model_validate(t)
+                      for pid, t in summary["thresholds"].items()}  # fmt: skip
+        operations = scenario_operations(summary, verdicts, thresholds, pack_path)
+        dataset_prevalence = prevalence(labels_path)
+
+        def audit_scenario(name: str, path: Path) -> dict[str, Any]:
+            return audit(name, path, workers)
+
+        runs = {s.name: run_scenario(s, generator, work, audit_scenario, pack_path)
+                for s in scenarios(config.realistic_calls, config.clean_calls,
+                                   config.demotion_calls)}  # fmt: skip
+        demotion = runs.pop("demotion")
 
     calibration = _calibration(model_dir, labelled, config.calibration_calls, generator.seed)
+    model, meta = load_model(model_dir)
+    curve_seed = generator.seed + 50  # 3750 for the default: still in the evaluation range
+    curve_data = labelled(config.curve_calls, ("D",), curve_seed)
+    curves = {"seed": curve_seed, "calls": config.curve_calls, "families": ["D"],
+              "heads": recall_review_curves(model, curve_data, meta["policies"])}  # fmt: skip
     result = {
         "environment": {
             **environment(),
@@ -97,6 +119,7 @@ def run_bench(
                 "calls": generator.n,
                 "families": list(generator.families),
                 "held_out": sorted(HELD_OUT),
+                **dataset_prevalence,
             },
             "detection_workers": workers,
             "config": asdict(config),
@@ -109,7 +132,15 @@ def run_bench(
             "verdicts_scored": len(verdicts),
         },
         "operations": operations,
+        "scenarios": runs,
+        "demotion": {
+            "seed": demotion["seed"],
+            "calls": demotion["calls"],
+            "families": demotion["families"],
+            "heads": demotion_check(demotion["policies"], pack_path),
+        },
         "calibration": calibration,
+        "curves": curves,
     }
     _write(out, result)
     return result
@@ -152,28 +183,6 @@ def _throughput(runs: dict[int, list[dict[str, Any]]]) -> dict[str, Any]:
     return rows
 
 
-def _operations(
-    summary: dict[str, Any], mock: dict[str, Any], mock_verdicts: Path
-) -> dict[str, Any]:
-    calls = int(summary["ingested"])
-    review = int(summary["verdicts"][Verdict.NEEDS_REVIEW.value])
-    requests = int(mock["latency_ms"].get("judge", {}).get("count", 0))
-    with mock_verdicts.open(encoding="utf-8") as handle:
-        verdicts = [CallVerdict.model_validate_json(line) for line in handle if line.strip()]
-    judged = sum(1 for v in verdicts if any(f.tier is Tier.LLM_JUDGE for f in v.findings))
-    return {
-        "calls": calls,
-        "verdicts": summary["verdicts"],
-        "needs_review_rate": review / calls if calls else None,
-        "needs_review_ci": wilson(review, calls),
-        "judge": "mock judge, offline",
-        "judge_requests": requests,
-        "judge_requests_per_call": requests / calls if calls else None,
-        "calls_with_a_judge_finding": judged,
-        "verdicts_with_mock_judge": mock["verdicts"],
-    }
-
-
 def _calibration(model_dir: Path, labelled: LabelledFactory, n: int, seed: int) -> dict[str, Any]:
     model, _ = load_model(model_dir)
     # Seeds offset from the dataset's, inside the DEC-22 evaluation range for the default 3700.
@@ -204,4 +213,6 @@ def _write(out: Path, result: dict[str, Any]) -> None:
                   for g, row in groups.items()}  # fmt: skip
         svg = reliability_diagram(points, f"{pid} reliability (windows)")
         (figures / f"reliability-{pid}.svg").write_text(svg + "\n", encoding="utf-8")
+    curve_svg = recall_review_curve(result["curves"]["heads"])
+    (figures / "recall-review.svg").write_text(curve_svg + "\n", encoding="utf-8")
     (out / "BENCHMARKS.md").write_text(render_markdown(result), encoding="utf-8")

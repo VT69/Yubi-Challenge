@@ -247,9 +247,24 @@ class ClassifierPolicy(_PolicyBase):
     review_budget: Fraction
     # DEC-55: tau_high is the lowest score whose bands are all at least this precise.
     precision_floor: Fraction = 0.9
+    # DEC-67: set when the head's held-out conviction precision (Wilson 95% lower bound) is
+    # below precision_floor. Its scores then go to review at most, never to VIOLATION.
+    review_only: StrictBool = False
+    # DEC-70: how tau_low is set. conformal_recall: the k-th smallest calibration positive
+    # (a recall floor, DEC-23). clean_review_budget: just above the score that at most
+    # clean_review_budget of clean calibration calls reach (a review budget). CRITICAL
+    # policies must use the recall floor: there a miss is a breach.
+    tau_low_rule: Literal["conformal_recall", "clean_review_budget"] = "conformal_recall"
+    clean_review_budget: Fraction = 0.01
     lexicons: tuple[LexiconPath, ...] = ()
     llm_judge: StrictBool = False
     params: FreeParams = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _critical_keeps_the_recall_floor(self) -> Self:
+        if self.severity is Severity.CRITICAL and self.tau_low_rule != "conformal_recall":
+            raise ValueError(f"{self.id}: a CRITICAL policy must use tau_low_rule conformal_recall")
+        return self
 
     @property
     def held_out_recall_floor(self) -> float:

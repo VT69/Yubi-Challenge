@@ -16,7 +16,7 @@
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -24,7 +24,7 @@ from argus.audit.chain import AuditChain
 from argus.domain.canonical import canonical_json
 from argus.domain.decision import review_priority
 from argus.domain.enums import FindingKind, Verdict
-from argus.domain.models import CallMeta, CallVerdict, DeadLetter, Finding, ReviewItem
+from argus.domain.models import CallMeta, CallVerdict, DeadLetter, Finding, ReviewItem, Thresholds
 from argus.domain.ports import RepositoryObserver
 
 SCHEMA = """
@@ -71,6 +71,7 @@ class SqliteRepository:
         observers: Sequence[RepositoryObserver] = (),
         batch_size: int = 200,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        thresholds: Mapping[str, Thresholds] | None = None,
     ) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         # Autocommit mode: transactions and savepoints are opened explicitly below.
@@ -80,6 +81,8 @@ class SqliteRepository:
         self._db.executescript(SCHEMA)
         self._chain, self._observers = chain, tuple(observers)
         self._batch_size, self._now = batch_size, now
+        # Only for review priority: a demoted head's surest scores rank as fully uncertain.
+        self._thresholds: Mapping[str, Thresholds] = thresholds or {}
         self._pending: list[CallVerdict] = []
         self._reconcile()
 
@@ -122,7 +125,7 @@ class SqliteRepository:
             [(*key, i, *_finding_row(f)) for i, f in enumerate(verdict.findings)],
         )
         if verdict.verdict is Verdict.NEEDS_REVIEW:
-            priority, top = _priority(verdict.findings)
+            priority, top = _priority(verdict.findings, self._thresholds)
             self._db.execute(
                 "INSERT OR IGNORE INTO review_queue VALUES (?, ?, ?, ?, ?, 'open')",
                 (*key, priority, top),
@@ -271,9 +274,11 @@ def _finding_row(f: Finding) -> tuple[object, ...]:
             f.message)  # fmt: skip
 
 
-def _priority(findings: Sequence[Finding]) -> tuple[float, str | None]:
+def _priority(
+    findings: Sequence[Finding], thresholds: Mapping[str, Thresholds]
+) -> tuple[float, str | None]:
     scored = [f for f in findings if f.kind is not FindingKind.SIGNAL]
     if not scored:
         return 0.0, None
-    top = max(scored, key=lambda f: (review_priority([f]), f.policy_id))
-    return review_priority(findings), top.policy_id
+    top = max(scored, key=lambda f: (review_priority([f], thresholds), f.policy_id))
+    return review_priority(findings, thresholds), top.policy_id

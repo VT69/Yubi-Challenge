@@ -144,3 +144,19 @@ def test_generator_zones_are_the_inv01_candidate_zones() -> None:
     window = load_pack(PACK)["INV-01"]
     assert isinstance(window, CallingWindowPolicy)
     assert set(window.params.candidate_timezones) == set(ZONES)
+
+
+def test_training_only_families_generate_valid_calls_with_real_label_spans() -> None:
+    """DEC-71: E and F go through the same grammar, so their records validate and every label
+    span quotes real text, like A-D."""
+    calls = generate(GeneratorConfig(n=400, seed=1100, families=("E", "F")))
+    assert {c.labels.family for c in calls} == {"E", "F"}
+    spans = 0
+    for call in calls:
+        CallRecord.model_validate(call.record.model_dump())
+        for label in (*call.labels.labels, *call.labels.negatives):
+            if label.char_start is not None and label.turn_idx is not None:
+                text = call.record.turns[label.turn_idx].text
+                assert text[label.char_start : label.char_end] == label.quote != ""
+                spans += 1
+    assert spans > 100

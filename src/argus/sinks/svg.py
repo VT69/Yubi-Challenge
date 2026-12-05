@@ -4,6 +4,7 @@ Every function returns an SVG string built from numbers only; text labels go thr
 `html.escape`. Colours are fixed per meaning (verdicts, groups) so charts read as one system.
 """
 
+import math
 from collections.abc import Mapping, Sequence
 from html import escape
 
@@ -173,5 +174,61 @@ def reliability_diagram(
                      f'fill="{GROUP_COLOURS.get(group, "#374151")}"/>')  # fmt: skip
         parts.append(_text(x + 14, size + 15, group))
         x += 130
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+HEAD_COLOURS = ("#2563eb", "#c2410c", "#16a34a", "#9333ea", "#ca8a04", "#0891b2")
+
+
+def recall_review_curve(curves: Mapping[str, Mapping[str, object]], width: int = 640) -> str:
+    """Per Tier 2 head: held-out recall (y) against the share of clean calls it flags (x, log
+    scale from 0.1% to 100%). The ringed dot is the pack's operating point (DEC-70)."""
+    left, right, top, bottom = 50, 150, 20, 40
+    height = 300
+    inner_w, inner_h = width - left - right, height - top - bottom
+    low, high = -3.0, 0.0  # log10 of the x range
+
+    def xy(rate: float, recall: float) -> tuple[float, float]:
+        clipped = min(max(rate, 10**low), 1.0)
+        fraction = (math.log10(clipped) - low) / (high - low)
+        return left + inner_w * fraction, top + inner_h * (1 - recall)
+
+    parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+             'role="img" aria-label="Recall against clean-call review rate per head">',
+             '<rect width="100%" height="100%" fill="#fff"/>']  # fmt: skip
+    for rate, label in ((0.001, "0.1%"), (0.01, "1%"), (0.05, "5%"), (0.1, "10%"), (1.0, "100%")):
+        x, _ = xy(rate, 0)
+        parts.append(f'<line x1="{x:.1f}" y1="{top}" x2="{x:.1f}" y2="{top + inner_h}" '
+                     'stroke="#e5e7eb"/>')  # fmt: skip
+        parts.append(_text(x, top + inner_h + 14, label, "middle", 'fill="#6b7280"'))
+    for recall in (0.0, 0.5, 1.0):
+        _, y = xy(1, recall)
+        parts.append(_text(left - 6, y + 4, f"{recall:g}", "end", 'fill="#6b7280"'))
+    parts.append(_text(left + inner_w / 2, height - 8, "clean calls flagged by the head",
+                       "middle"))  # fmt: skip
+    for i, (pid, curve) in enumerate(sorted(curves.items())):
+        colour = HEAD_COLOURS[i % len(HEAD_COLOURS)]
+        raw_points = curve.get("points")
+        rows = raw_points if isinstance(raw_points, list) else []
+        points = [xy(float(p["clean_flag_rate"]), float(p["recall"])) for p in rows
+                  if None not in (p.get("clean_flag_rate"), p.get("recall"))]  # fmt: skip
+        if len(points) > 1:
+            path = " ".join(f"{x:.1f},{y:.1f}" for x, y in points)
+            parts.append(f'<polyline points="{path}" fill="none" stroke="{colour}" '
+                         'stroke-width="1.5"/>')  # fmt: skip
+        operating = curve.get("operating_point")
+        if isinstance(operating, Mapping) and operating.get("recall") is not None:
+            rate, recall = float(operating["clean_flag_rate"]), float(operating["recall"])
+            x, y = xy(rate, recall)
+            parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" fill="#fff" '
+                         f'stroke="{colour}" stroke-width="2.5"><title>{escape(pid)} operating '
+                         f"point: flags {100 * rate:.1f}% of clean calls, recall {recall:.3f}"
+                         "</title></circle>")  # fmt: skip
+        ly = top + 14 + 18 * i
+        parts.append(f'<rect x="{width - right + 12}" y="{ly - 10}" width="12" height="12" '
+                     f'fill="{colour}"/>')  # fmt: skip
+        rule = "budget" if curve.get("rule") == "clean_review_budget" else "recall floor"
+        parts.append(_text(width - right + 30, ly, f"{pid} {rule}", extra='font-size="11"'))
     parts.append("</svg>")
     return "".join(parts)

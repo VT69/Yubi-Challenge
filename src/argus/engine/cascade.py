@@ -24,7 +24,7 @@ from argus.domain.decision import decide
 from argus.domain.enums import FindingKind, Tier
 from argus.domain.models import CallRecord, CallVerdict, ContactCounts, Finding, Thresholds
 from argus.engine.stages import Detectors, RulesOutput, errors, run_classifier, run_rules
-from argus.policies.schema import ClassifierPolicy
+from argus.policies.schema import ClassifierPolicy, Policy
 
 T = TypeVar("T")
 LatencyObserver = Callable[[str, float], None]
@@ -124,13 +124,10 @@ class Cascade:
         added: list[Finding] = []
         for finding in scored:
             policy = self.detectors.registry[finding.policy_id]
-            cut = self.thresholds.get(finding.policy_id)
-            uncertain = (cut is not None and finding.kind is FindingKind.VIOLATION
-                         and cut.tau_low <= finding.confidence < cut.tau_high)  # fmt: skip
-            if not (isinstance(policy, ClassifierPolicy) and policy.llm_judge and uncertain):
+            if not needs_judge(finding, policy, self.thresholds.get(finding.policy_id)):
                 continue
-            if finding.evidence is None:
-                continue
+            if not isinstance(policy, ClassifierPolicy) or finding.evidence is None:
+                continue  # unreachable after needs_judge; narrows the types for mypy
             quotes = rules.quotes.get(policy.id, ())
             turn = finding.evidence.turn_idx
             request = build_request(rules.call, policy, turn, finding.confidence, quotes)
@@ -138,3 +135,16 @@ class Cascade:
             added += await escalate(self._judge, request, policy)
             self.on_latency("judge", (time.perf_counter_ns() - started) / 1e9)
         return added
+
+
+def needs_judge(finding: Finding, policy: Policy, cut: Thresholds | None) -> bool:
+    """The Tier 3 routing rule: a scored finding in [tau_low, tau_high) of a policy that allows
+    a judge, with a turn to quote. `argus bench` counts escalations with this same function."""
+    return (
+        isinstance(policy, ClassifierPolicy)
+        and policy.llm_judge
+        and cut is not None
+        and finding.kind is FindingKind.VIOLATION
+        and cut.tau_low <= finding.confidence < cut.tau_high
+        and finding.evidence is not None
+    )

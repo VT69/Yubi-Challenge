@@ -43,7 +43,16 @@ def loose_pack() -> PolicyRegistry:
 
 SMALL = loose_pack()
 SPECS = [
-    HeadSpec(p.id, p.version, p.head, p.alpha, p.review_budget, p.precision_floor)
+    HeadSpec(
+        p.id,
+        p.version,
+        p.head,
+        p.alpha,
+        p.review_budget,
+        p.precision_floor,
+        p.tau_low_rule,
+        p.clean_review_budget,
+    )
     for p in sorted(SMALL.values(), key=lambda p: p.id)
     if isinstance(p, ClassifierPolicy)
 ]
@@ -83,7 +92,12 @@ def test_thresholds_are_valid_for_every_head(
     assert sorted(cuts) == [s.policy_id for s in SPECS]
     for cut in cuts.values():
         assert 0.0 <= cut["tau_low"] <= cut["tau_high"] <= 1.0
-        assert cut["k"] >= 1
+        if cut["tau_low_rule"] == "conformal_recall":
+            assert cut["k"] >= 1
+        else:  # DEC-70: the budget holds on the clean calibration calls it was set on
+            assert cut["k"] is None
+            assert cut["calibration_clean_flag_rate"] <= cut["clean_review_budget"]
+    assert {c["tau_low_rule"] for c in cuts.values()} == {"conformal_recall", "clean_review_budget"}
 
 
 def test_calibration_maps_are_monotone(model: TrainedModel) -> None:

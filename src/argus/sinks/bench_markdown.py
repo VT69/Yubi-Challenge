@@ -43,7 +43,8 @@ def render_markdown(result: dict[str, Any]) -> str:
         f"| Argus | {env['argus']} |",
         f"| Commit | `{env['commit']}` |",
         f"| Dataset | seed {data['seed']}, {data['calls']} calls, families "
-        f"{', '.join(data['families'])} (held out: {', '.join(data['held_out'])}) |",
+        f"{', '.join(data['families'])} (held out: {', '.join(data['held_out'])}), "
+        f"{_pct(data.get('prevalence'))} of calls with any violation |",
         "",
         "## Latency per tier and per call",
         "",
@@ -77,7 +78,7 @@ def render_markdown(result: dict[str, Any]) -> str:
                      f"{row['speedup_vs_1']}x |")  # fmt: skip
     lines += _detection(result["detection"])
     lines += _calibration(result["calibration"])
-    lines += _operations(result["operations"])
+    lines += _operations(result)
     return "\n".join(lines) + "\n"
 
 
@@ -140,21 +141,124 @@ def _calibration(calibration: dict[str, Any]) -> list[str]:
     return lines
 
 
-def _operations(operations: dict[str, Any]) -> list[str]:
-    verdicts = operations["verdicts"]
-    mix = ", ".join(f"{k} {v}" for k, v in verdicts.items())
-    return [
+def _operations(result: dict[str, Any]) -> list[str]:
+    data = result["environment"]["dataset"]
+    rows = {"main (A-D)": (result["operations"], data)}
+    for name, run in result.get("scenarios", {}).items():
+        rows[f"{name} ({'-'.join(run.get('families', ['D']))})"] = (run, run)
+    lines = [
         "",
-        "## Operations",
+        "## Operations at three prevalences, on held-out and familiar phrasing",
         "",
-        "| Metric | Value |",
-        "| --- | --- |",
-        f"| Calls | {operations['calls']} |",
-        f"| Verdicts (judge off, the default) | {mix} |",
-        f"| NEEDS_REVIEW rate | {_pct(operations['needs_review_rate'])}"
-        f"{_ci(operations['needs_review_ci'])} |",
-        f"| LLM judge requests per call ({operations['judge']}) | "
-        f"{operations['judge_requests_per_call']:.3f} ({operations['judge_requests']} requests) |",
-        f"| Calls where the judge added a finding | {operations['calls_with_a_judge_finding']} |",
+        "The main dataset is violation-dense, for recall. The scenarios re-run the same engine "
+        "on fresh held-out family-D calls: `realistic` scales every injection rate so about 4% "
+        "of calls carry a violation; `clean` has none (labelled calls dropped), so every "
+        "VIOLATION or NEEDS_REVIEW there is a cost. Escalation = calls the LLM judge would see "
+        "(the engine's routing rule, judge off). 95% Wilson intervals in brackets.",
         "",
+        "| Scenario | Seed | Calls | Prevalence | PASS / REVIEW / VIOLATION | NEEDS_REVIEW rate "
+        "| VIOLATION rate | Escalation rate | Judge requests per call |",
+        "| --- | ---: | ---: | ---: | --- | --- | --- | --- | ---: |",
     ]
+    for name, (ops, info) in rows.items():
+        v = ops["verdicts"]
+        mix = f"{v.get('PASS', 0)} / {v.get('NEEDS_REVIEW', 0)} / {v.get('VIOLATION', 0)}"
+        lines.append(
+            f"| {name} | {info['seed']} | {info['calls']} | {_pct(info['prevalence'])} | {mix} | "
+            f"{_pct(ops['needs_review_rate'])}{_ci(ops['needs_review_ci'])} | "
+            f"{_pct(ops['violation_rate'])}{_ci(ops['violation_ci'])} | "
+            f"{_pct(ops['escalation_rate'])}{_ci(ops['escalation_ci'])} | "
+            f"{ops['judge_requests_per_call']:.3f} |"
+        )
+    for name, run in result.get("scenarios", {}).items():
+        missed = run.get("violating_calls_by_verdict")
+        if missed:
+            lines += [
+                "",
+                f"`{name}`: violating calls by verdict: "
+                + ", ".join(f"{k} {n}" for k, n in sorted(missed.items()))
+                + ".",
+            ]
+            by_policy = run.get("missed_by_policy") or {}
+            listed = ", ".join(f"{p} {n}" for p, n in by_policy.items()) or "none"
+            lines.append(f"Violating calls that passed, by violated policy: {listed}.")
+        lines += ["", f"Per policy, `{name}` scenario (caught / convicted):", "",
+                  "| Policy | Positives | Caught precision | Caught recall | Convicted precision "
+                  "| Convicted recall | False convictions |",
+                  "| --- | ---: | --- | --- | --- | --- | ---: |"]  # fmt: skip
+        for pid, row in run["policies"].items():
+            caught, convicted = row["caught"], row["convicted"]
+            lines.append(
+                f"| {pid} | {row['positives']} | {_pct(caught['precision'])} | "
+                f"{_pct(caught['recall'])} | {_pct(convicted['precision'])} | "
+                f"{_pct(convicted['recall'])} | {convicted['fp']} |"
+            )
+    return [
+        *lines,
+        *_sources(rows),
+        *_demotion(result.get("demotion")),
+        *_curves(result.get("curves")),
+    ]
+
+
+def _sources(rows: dict[str, tuple[dict[str, Any], dict[str, Any]]]) -> list[str]:
+    lines = ["", "## Why calls go to review", "",
+             "Share of all calls with each reason for NEEDS_REVIEW. A call with two reasons counts "
+             "under both; `sole` = the calls for which it is the only reason.", ""]  # fmt: skip
+    for name, (ops, _) in rows.items():
+        sources = ops.get("review_sources", {})
+        lines += [f"`{name}`:", "", "| Source | Calls | Share of calls | Sole reason |",
+                  "| --- | ---: | ---: | ---: |"]  # fmt: skip
+        lines += [f"| {src} | {row['calls']} | {_pct(row['share_of_calls'])} | {row['only']} |"
+                  for src, row in sources.items()]  # fmt: skip
+        lines.append("")
+    return lines
+
+
+def _curves(curves: dict[str, Any] | None) -> list[str]:
+    if not curves:
+        return []
+    heads = curves["heads"]
+    lines = [
+        "## Recall vs review rate per head",
+        "",
+        f"{curves['calls']} fresh family-D calls (seed {curves['seed']}), per-call max score. Each "
+        "row sets tau_low so that at most `budget` of clean calls reach it; `in use` is the "
+        "pack's threshold (DEC-70). Recall = share of the head's positive calls flagged. "
+        "Figure: [svg](bench_figures/recall-review.svg).",
+        "",
+        "| Head | Budget | tau_low | Clean calls flagged | Recall |",
+        "| --- | ---: | ---: | ---: | --- |",
+    ]
+    for pid, curve in heads.items():
+        op = curve["operating_point"]
+        rows = [("in use", op), *((_pct(p["budget"], 2), p) for p in curve["points"])]
+        for label, point in rows:
+            lines.append(f"| {pid} | {label} | {point['tau_low']:.4f} | "
+                         f"{_pct(point['clean_flag_rate'])} | "
+                         f"{_pct(point['recall'])}{_ci(point['recall_ci'])} |")  # fmt: skip
+    return [*lines, ""]
+
+
+def _demotion(demotion: dict[str, Any] | None) -> list[str]:
+    if not demotion:
+        return [""]
+    lines = [
+        "",
+        "## Precision-floor demotion check",
+        "",
+        f"Would-convict precision (score >= tau_high, ignoring demotion) per Tier 2 head on "
+        f"{demotion['calls']} fresh family-D calls (seed {demotion['seed']}). A head whose "
+        "Wilson 95% lower bound is below its floor must be `review_only` in the policy pack.",
+        "",
+        "| Head | Would convict (TP / FP) | Precision | Lower bound | Floor | review_only "
+        "| Consistent |",
+        "| --- | ---: | --- | --- | ---: | --- | --- |",
+    ]
+    for pid, row in demotion["heads"].items():
+        low = "n/a" if row["precision_low"] is None else f"{row['precision_low']:.3f}"
+        lines.append(
+            f"| {pid} | {row['tp']} / {row['fp']} | {_pct(row['precision'])} | {low} | "
+            f"{row['floor']} | {row['review_only']} | {'yes' if row['consistent'] else 'NO'} |"
+        )
+    return [*lines, ""]

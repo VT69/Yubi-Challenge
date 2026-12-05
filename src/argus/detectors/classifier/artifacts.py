@@ -21,8 +21,12 @@ def write_artifacts(
     cuts: Mapping[str, Mapping[str, Any]],
     metrics: Mapping[str, Mapping[str, Mapping[str, Any]]],
     provenance: Mapping[str, Any],
+    curves: Mapping[str, Any] | None = None,
 ) -> str:
-    """Save the model, then thresholds.json (with its sha256) and the model card. Returns sha."""
+    """Save the model, then thresholds.json (with its sha256) and the model card. Returns sha.
+
+    `curves`: recall vs clean review rate per head on the held-out set (DEC-70), for the report.
+    """
     sha = save_model(model, directory)
     document = {
         "model_sha256": sha,
@@ -30,6 +34,7 @@ def write_artifacts(
         "policies": cuts,
         "metrics": metrics,
         "provenance": provenance,
+        "curves": dict(curves or {}),
     }
     text = json.dumps(document, indent=2, sort_keys=True) + "\n"
     (directory / THRESHOLDS_FILE).write_text(text, encoding="utf-8")

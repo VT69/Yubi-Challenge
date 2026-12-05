@@ -20,7 +20,11 @@ class ClassifierDetector:
         cuts = meta.get("policies", {})
         _check_fit(self._policies, cuts, model)
         self.thresholds = {
-            pid: Thresholds(tau_low=float(c["tau_low"]), tau_high=float(c["tau_high"]))
+            pid: Thresholds(
+                tau_low=float(c["tau_low"]),
+                tau_high=float(c["tau_high"]),
+                review_only=self._policies[pid].review_only,
+            )
             for pid, c in cuts.items()
         }
         self.detector_version = f"tier2-tfidf-lr/{str(meta['model_sha256'])[:12]}"
@@ -71,9 +75,11 @@ def _check_fit(
     for pid, policy in policies.items():
         cut = cuts[pid]
         trained = (cut["head"], cut["version"], cut["alpha"], cut["review_budget"],
-                   cut.get("precision_floor"))  # fmt: skip
+                   cut.get("precision_floor"), cut.get("tau_low_rule", "conformal_recall"),
+                   cut.get("clean_review_budget", 0.01))  # fmt: skip
         current = (policy.head, policy.version, policy.alpha, policy.review_budget,
-                   policy.precision_floor)  # fmt: skip
+                   policy.precision_floor, policy.tau_low_rule,
+                   policy.clean_review_budget)  # fmt: skip
         if trained != current:
             raise ModelIntegrityError(
                 f"{pid}: model was trained for {trained}, pack has {current}: retrain"

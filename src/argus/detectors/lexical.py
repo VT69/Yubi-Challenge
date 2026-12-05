@@ -129,6 +129,22 @@ class LexicalMatcher:
                     hits += self._scan_boundary(compiled, first, second)
         return hits
 
+    @property
+    def lexicon_names(self) -> list[str]:
+        return [c.lexicon.lexicon for c in self._compiled]
+
+    def text_scores(self, text: str) -> list[float]:
+        """Per lexicon (in `lexicon_names` order): the highest hit score in one matching-view
+        text, benign and negated hits downgraded as in `scan`; 0.0 when nothing matches. Used as
+        Tier 2 features (DEC-71), so it ignores the lexicon's speaker."""
+        scores = []
+        for compiled in self._compiled:
+            weights = [compiled.lexicon.phrases[i].weight
+                       * (compiled.lexicon.benign_factor if benign else 1.0)
+                       for _, _, i, benign in self._matches(compiled, text)]  # fmt: skip
+            scores.append(max(weights, default=0.0))
+        return scores
+
     def _matches(self, compiled: _Compiled, text: str) -> list[tuple[int, int, int, bool]]:
         """(start, end, phrase index, benign) for every bounded, non-nested match in `text`."""
         found = [(s, e, i) for s, e, i in compiled.phrases.find(text) if _bounded(text, s, e)]

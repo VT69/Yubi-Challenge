@@ -59,3 +59,17 @@ def test_slots_that_carry_a_value_always_have_its_placeholder(slot: str) -> None
     for family, templates in FAMILIES.items():
         for text in templates[slot]:
             assert field in text, (family, slot, text)
+
+
+def test_training_only_families_are_disjoint_from_the_held_out_family(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """DEC-71: E and F train only, and share no normalized template and almost no word trigram
+    with D, so adding them cannot leak D's phrasing into training."""
+    extra = ("E", "F")
+    assert set(extra) <= set(TRAIN) and not set(extra) & {*CALIBRATION, *HELD_OUT}
+    assert normalized_templates(HELD_OUT) & normalized_templates(extra) == frozenset()
+    overlap = trigram_overlap(HELD_OUT, extra)
+    with capsys.disabled():
+        print(f"\nword-trigram overlap: D vs E-F = {overlap:.3f}")
+    assert overlap <= 0.02

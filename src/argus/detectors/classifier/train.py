@@ -26,15 +26,23 @@ from sklearn.calibration import CalibratedClassifierCV
 from sklearn.frozen import FrozenEstimator
 from sklearn.linear_model import LogisticRegression
 
-from argus.detectors.classifier.features import Window, all_windows, as_matrix, new_featurizer
+from argus.detectors.classifier.features import (
+    FeatureParams,
+    Window,
+    all_windows,
+    as_matrix,
+    new_featurizer,
+)
 from argus.detectors.classifier.model import TrainedModel, best_per_call
 from argus.detectors.classifier.thresholds import (
+    budget_tau_low,
     conformal_tau_low,
     expected_calibration_error,
     precision_tau_high,
 )
 from argus.errors import TrainingError
 from argus.normalize.enrich import NormalizedCall
+from argus.policies.lexicons import Lexicon
 
 _MIN_PER_CLASS = 5
 
@@ -43,6 +51,12 @@ _MIN_PER_CLASS = 5
 class LabelledCall:
     call: NormalizedCall
     positives: frozenset[tuple[str, int]]  # (policy_id, turn_idx) with a violation
+    # No violation of any policy (DEC-70); None when unknown: then "no Tier 2 positive".
+    clean: bool | None = None
+
+    @property
+    def is_clean(self) -> bool:
+        return not self.positives if self.clean is None else self.clean
 
     def is_positive(self, policy_id: str) -> bool:
         return any(pid == policy_id for pid, _ in self.positives)
@@ -58,18 +72,30 @@ class HeadSpec:
     alpha: float
     review_budget: float
     precision_floor: float
+    tau_low_rule: str = "conformal_recall"
+    clean_review_budget: float = 0.01
 
 
 def window_labels(windows: Sequence[Window], data: Sequence[LabelledCall], pid: str) -> list[int]:
     return [int((pid, w.turn_idx) in data[w.call_index].positives) for w in windows]
 
 
+# Inverse regularization strength of every head. The C-only sweep picked 3.0 together with
+# lexicon features; that candidate was rejected on the S10 gate (DEC-71), so 1.0 stays.
+LOGISTIC_C = 1.0
+
+
+DEFAULT_PARAMS = FeatureParams()
+
+
 def fit(train: Sequence[LabelledCall], calibration: Sequence[LabelledCall],
-        specs: Sequence[HeadSpec], seed: int) -> TrainedModel:  # fmt: skip
+        specs: Sequence[HeadSpec], seed: int, params: FeatureParams = DEFAULT_PARAMS,
+        lexicons: Sequence[Lexicon] = (),
+        logistic_c: float = LOGISTIC_C) -> TrainedModel:  # fmt: skip
     """Fit the featurizer and the heads on `train`, calibrate each head on `calibration`."""
     train_windows = all_windows(c.call for c in train)
     cal_windows = all_windows(c.call for c in calibration)
-    featurizer = new_featurizer()
+    featurizer = new_featurizer(params, lexicons)
     x_train = featurizer.fit_transform(as_matrix(train_windows))
     x_cal = featurizer.transform(as_matrix(cal_windows))
     heads: dict[str, Any] = {}
@@ -83,7 +109,8 @@ def fit(train: Sequence[LabelledCall], calibration: Sequence[LabelledCall],
                 raise TrainingError(
                     f"{spec.policy_id}: {name} windows need at least {_MIN_PER_CLASS} of each class"
                 )
-        head = LogisticRegression(class_weight="balanced", random_state=seed, max_iter=2000)
+        head = LogisticRegression(class_weight="balanced", C=logistic_c, random_state=seed,
+                                  max_iter=2000)  # fmt: skip
         head.fit(x_train, y_train)
         calibrated = CalibratedClassifierCV(FrozenEstimator(head), method="isotonic")
         heads[spec.policy_id] = calibrated.fit(x_cal, y_cal)
@@ -99,17 +126,25 @@ def thresholds(model: TrainedModel, calibration: Sequence[LabelledCall],
         per_call = [s[spec.policy_id].score for s in scores]
         positives = [v for v, c in zip(per_call, calibration, strict=True)
                      if c.is_positive(spec.policy_id)]  # fmt: skip
+        clean = [v for v, c in zip(per_call, calibration, strict=True) if c.is_clean]
+        k: int | None = None
         try:
-            tau_low, k = conformal_tau_low(positives, spec.alpha)
+            if spec.tau_low_rule == "clean_review_budget":
+                tau_low, _ = budget_tau_low(clean, spec.clean_review_budget)
+            else:
+                tau_low, k = conformal_tau_low(positives, spec.alpha)
         except TrainingError as exc:
             raise TrainingError(f"{spec.policy_id}: {exc}") from exc
+        clean_flag_rate = sum(1 for v in clean if v >= tau_low) / len(clean) if clean else None
         labels = [int(c.is_positive(spec.policy_id)) for c in calibration]
         tau_high = precision_tau_high(per_call, labels, tau_low, spec.precision_floor)
         result[spec.policy_id] = {
             "head": spec.head, "version": spec.version, "alpha": spec.alpha,
             "review_budget": spec.review_budget, "precision_floor": spec.precision_floor,
+            "tau_low_rule": spec.tau_low_rule, "clean_review_budget": spec.clean_review_budget,
             "tau_low": tau_low, "tau_high": tau_high,
             "calibration_positives": len(positives), "k": k,
+            "calibration_clean_calls": len(clean), "calibration_clean_flag_rate": clean_flag_rate,
         }  # fmt: skip
     return result
 

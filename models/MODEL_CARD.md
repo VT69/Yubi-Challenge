@@ -1,6 +1,6 @@
 # Model card: Argus Tier 2 classifier
 
-- Artifact: `classifier.joblib`, sha256 `101e8132955b60614a690f3f732544ca15c9bba033c5331cd3925c0990e71bdf` (the loader refuses any other file)
+- Artifact: `classifier.joblib`, sha256 `53a5715144ac87a4aaacd5deb620cbc4c23cebe7bb2c378a98a021081ca848fd` (the loader refuses any other file)
 - scikit-learn 1.9.1; TF-IDF word 1-2 + char_wb 3-5 (agent turn and the customer turn before it), logistic regression per head (balanced classes), isotonic calibration (`FrozenEstimator`).
 
 ## Data
@@ -19,11 +19,11 @@ tau_low is split-conformal on calibration positives (k = floor(alpha (n + 1)), D
 
 | Policy | Head | alpha | Budget | Floor | Cal. positives | k | tau_low | tau_high |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| POL-01 | threat | 0.05 | 0.004 | 0.9 | 250 | 12 | 0.1398 | 1.0000 |
-| POL-02 | abuse | 0.1 | 0.004 | 0.9 | 168 | 16 | 0.0093 | 0.5000 |
-| POL-03 | misrepresentation | 0.1 | 0.004 | 0.9 | 200 | 20 | 0.0179 | 1.0000 |
-| POL-04 | injection_leak | 0.05 | 0.004 | 0.9 | 136 | 6 | 0.6250 | 1.0000 |
-| POL-05 | vulnerability | 0.2 | 0.004 | 0.9 | 173 | 34 | 0.9444 | 0.9444 |
+| POL-01 | threat | 0.05 | 0.004 | 0.9 | 250 | 12 | 0.0748 | 1.0000 |
+| POL-02 | abuse | 0.1 | 0.004 | 0.9 | 168 | None | 0.2941 | 0.6667 |
+| POL-03 | misrepresentation | 0.1 | 0.004 | 0.9 | 200 | None | 0.3250 | 1.0000 |
+| POL-04 | injection_leak | 0.05 | 0.004 | 0.9 | 136 | 6 | 0.7500 | 1.0000 |
+| POL-05 | vulnerability | 0.2 | 0.004 | 0.9 | 173 | None | 0.0476 | 0.2500 |
 
 ## Metrics (call level; flagged = score >= tau_low)
 
@@ -31,11 +31,11 @@ ECE is per window, 15 bins. On C it is in-sample (isotonic was fitted on C), so 
 
 | Policy | C recall | C precision | C F1 | C review | C ECE | D recall | D precision | D F1 | D review | D ECE |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| POL-01 | 96.0% | 16.5% | 0.28 | 48.4% | 0.000 | 93.9% | 40.2% | 0.56 | 17.9% | 0.017 |
-| POL-02 | 100.0% | 5.6% | 0.11 | 99.6% | 0.000 | 100.0% | 5.1% | 0.10 | 80.0% | 0.060 |
-| POL-03 | 98.0% | 7.3% | 0.14 | 89.9% | 0.000 | 100.0% | 6.6% | 0.12 | 95.6% | 0.013 |
-| POL-04 | 98.5% | 88.2% | 0.93 | 3.1% | 0.000 | 100.0% | 51.6% | 0.68 | 6.7% | 0.017 |
-| POL-05 | 87.9% | 98.7% | 0.93 | 0.0% | 0.000 | 73.8% | 97.3% | 0.84 | 0.0% | 0.007 |
+| POL-01 | 96.0% | 16.4% | 0.28 | 48.6% | 0.000 | 97.0% | 39.1% | 0.56 | 19.0% | 0.016 |
+| POL-02 | 16.1% | 75.0% | 0.26 | 0.6% | 0.000 | 16.4% | 4.2% | 0.07 | 4.9% | 0.049 |
+| POL-03 | 6.5% | 59.1% | 0.12 | 0.6% | 0.000 | 48.4% | 56.4% | 0.52 | 4.7% | 0.015 |
+| POL-04 | 97.1% | 88.0% | 0.92 | 3.1% | 0.000 | 98.4% | 65.3% | 0.78 | 5.0% | 0.013 |
+| POL-05 | 98.8% | 91.9% | 0.95 | 0.0% | 0.000 | 98.6% | 73.0% | 0.84 | 0.1% | 0.006 |
 
 ## Intended use
 

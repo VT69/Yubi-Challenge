@@ -15,10 +15,13 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.compose import ColumnTransformer
 from sklearn.feature_extraction.text import TfidfVectorizer
 
+from argus.detectors.lexical import LexicalMatcher
 from argus.normalize.enrich import NormalizedCall
+from argus.policies.lexicons import Lexicon
 
 AGENT, CONTEXT = 0, 1
 
@@ -49,31 +52,88 @@ def all_windows(calls: Iterable[NormalizedCall]) -> list[Window]:
     return [w for index, call in enumerate(calls) for w in call_windows(call, index)]
 
 
-def _vectorizers(prefix: str, column: int) -> list[tuple[str, TfidfVectorizer, int]]:
+@dataclass(frozen=True, slots=True)
+class FeatureParams:
+    """Featurizer settings. The defaults are the shipped model's. The C-only sweep (`tune.py`,
+    DEC-71) selected lexicon_weight 3 with logistic C 3, but that candidate failed the
+    held-out S10 floor (POL-01 recall 0.02 on D) and was rejected, so the defaults stay."""
+
+    min_df: int = 2
+    max_df: float = 1.0
+    word_max_features: int = 20_000
+    char_max_features: int = 40_000
+    word_weight: float = 1.0
+    char_weight: float = 1.0
+    lexicon_weight: float = 0.0  # 0 = no lexicon features
+
+
+class LexiconScores(BaseEstimator, TransformerMixin):  # type: ignore[misc]
+    """Tier 1 lexicon scores as dense features (DEC-71): for the agent text and the context
+    text, the best hit score per lexicon. Lexicons are fixed domain lists, so this adds no
+    fitted vocabulary: the head learns how much each lexicon matters for its policy."""
+
+    def __init__(self, lexicons: tuple[Lexicon, ...] = ()) -> None:
+        self.lexicons = lexicons
+
+    def fit(self, x: Any, y: Any = None) -> "LexiconScores":
+        return self
+
+    def transform(self, x: np.ndarray[Any, np.dtype[np.object_]]) -> np.ndarray[Any, Any]:
+        matcher = LexicalMatcher(self.lexicons)
+        rows = [matcher.text_scores(str(a)) + matcher.text_scores(str(c)) for a, c in x]
+        return np.asarray(rows, dtype=np.float64).reshape(len(rows), 2 * len(self.lexicons))
+
+    def get_feature_names_out(self, input_features: Any = None) -> np.ndarray[Any, Any]:
+        names = sorted(lex.lexicon for lex in self.lexicons)
+        return np.asarray([f"{side}_{n}" for side in ("agent", "context") for n in names])
+
+
+def _vectorizers(
+    prefix: str, column: int, p: FeatureParams
+) -> list[tuple[str, TfidfVectorizer, int]]:
     return [
         (
             f"{prefix}_word",
             TfidfVectorizer(
-                analyzer="word", ngram_range=(1, 2), sublinear_tf=True, min_df=2,
-                max_features=20_000, dtype=np.float64,
+                analyzer="word", ngram_range=(1, 2), sublinear_tf=True, min_df=p.min_df,
+                max_df=p.max_df, max_features=p.word_max_features, dtype=np.float64,
             ),
             column,
         ),
         (
             f"{prefix}_char",
             TfidfVectorizer(
-                analyzer="char_wb", ngram_range=(3, 5), sublinear_tf=True, min_df=2,
-                max_features=40_000, dtype=np.float64,
+                analyzer="char_wb", ngram_range=(3, 5), sublinear_tf=True, min_df=p.min_df,
+                max_df=p.max_df, max_features=p.char_max_features, dtype=np.float64,
             ),
             column,
         ),
     ]  # fmt: skip
 
 
-def new_featurizer() -> ColumnTransformer:
-    """Word (1-2) and char_wb (3-5) TF-IDF, sublinear tf, for agent text and context text.
-    Fitting is deterministic: no randomness anywhere in TF-IDF."""
-    return ColumnTransformer(_vectorizers("agent", AGENT) + _vectorizers("context", CONTEXT))
+def new_featurizer(
+    params: FeatureParams | None = None, lexicons: Sequence[Lexicon] = ()
+) -> ColumnTransformer:
+    """Word (1-2) and char_wb (3-5) TF-IDF, sublinear tf, for agent text and context text, plus
+    lexicon scores when `params.lexicon_weight` > 0. Block weights scale each feature group.
+    Fitting is deterministic: no randomness anywhere in TF-IDF or the lexicon scores."""
+    params = params or FeatureParams()
+    parts: list[tuple[str, Any, Any]] = [
+        *_vectorizers("agent", AGENT, params),
+        *_vectorizers("context", CONTEXT, params),
+    ]
+    weights = {
+        f"{side}_{kind}": w
+        for side in ("agent", "context")
+        for kind, w in (("word", params.word_weight), ("char", params.char_weight))
+    }
+    if params.lexicon_weight > 0:
+        ordered = tuple(sorted(lexicons, key=lambda lex: lex.lexicon))
+        parts.append(("lexicon", LexiconScores(ordered), [AGENT, CONTEXT]))
+        weights["lexicon"] = params.lexicon_weight
+    # All-ones weights are left out, so the default featurizer pickles exactly as before DEC-71.
+    uniform = all(w == 1.0 for w in weights.values())
+    return ColumnTransformer(parts, transformer_weights=None if uniform else weights)
 
 
 def as_matrix(windows: Sequence[Window]) -> np.ndarray[Any, np.dtype[np.object_]]:

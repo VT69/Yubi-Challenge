@@ -43,6 +43,9 @@ PROFILES = {
     "B": MutationProfile(("symbol", "words", "inr"), hinglish=0.5),
     "C": MutationProfile(("rs", "words", "digits_rupees", "lakh"), hinglish=0.3, asr_noise=0.3),
     "D": MutationProfile(AMOUNT_STYLES, obfuscation=0.6, asr_noise=0.4, split=0.5),
+    # Training-only (DEC-71): mixes chosen so neither repeats D's combination.
+    "E": MutationProfile(("symbol", "inr", "lakh"), hinglish=0.2, split=0.3),
+    "F": MutationProfile(("rs", "words", "digits_rupees"), hinglish=0.4, asr_noise=0.2),
 }
 
 

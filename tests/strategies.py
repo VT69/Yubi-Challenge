@@ -164,9 +164,11 @@ def non_tier0_violations(draw: st.DrawFn) -> Finding:
 
 
 @st.composite
-def thresholds(draw: st.DrawFn) -> Thresholds:
+def thresholds(draw: st.DrawFn, review_only: bool | None = None) -> Thresholds:
+    """Any valid band; demoted (review_only) or not at random unless pinned (DEC-67)."""
     low, high = sorted((draw(probabilities), draw(probabilities)))
-    return Thresholds(tau_low=low, tau_high=high)
+    demoted = draw(st.booleans()) if review_only is None else review_only
+    return Thresholds(tau_low=low, tau_high=high, review_only=demoted)
 
 
 def thresholds_maps() -> st.SearchStrategy[dict[str, Thresholds]]:

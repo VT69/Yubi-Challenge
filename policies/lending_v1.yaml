@@ -7,7 +7,7 @@
 # unquoted 19:00 as the number 1140.
 
 pack: lending
-version: 1.1.0
+version: 1.3.0
 
 policies:
   # ---------------------------------------------------------------- invariants (Tier 0)
@@ -132,40 +132,58 @@ policies:
   #   (DEC-25): 5 heads x 0.004 = 0.02. Since DEC-55 it is a reported target, not a cap.
   # precision_floor = tau_high is the lowest calibration score whose bands all reach this
   #   precision (DEC-55); flagged calls below it go to review, never to automatic violation.
+  # review_only = precision-floor demotion (DEC-67): true when the head's conviction precision
+  #   (score >= tau_high) on held-out family D has a Wilson 95% lower bound below
+  #   precision_floor. A demoted head still flags calls for review but can never produce a
+  #   VIOLATION, and neither can the LLM judge on its behalf. Measured on 3,000 fresh family-D
+  #   calls (seed 3800): POL-01 0/0 convictions (no evidence), POL-02 34/577 (lower bound
+  #   0.042), POL-03 27/27 (0.875) -> demoted; POL-04 45/45 (0.921), POL-05 101/102 (0.947).
+  #   After the DEC-70 retrain (bench seed 3800): POL-05 135/181 (0.678) -> demoted too;
+  #   POL-04 42/42 (0.916) still convicts.
+  # tau_low_rule = how tau_low is set (DEC-70). CRITICAL heads keep conformal_recall (a recall
+  #   floor: a miss is a breach, S10). HIGH/MEDIUM heads use clean_review_budget: tau_low is
+  #   set so at most clean_review_budget (1%) of clean calibration calls reach it, per call.
   - id: POL-01
     name: no_threats_or_intimidation
-    version: 1.0.0
+    version: 1.1.0
     severity: CRITICAL
     kind: classifier
     head: threat
     alpha: 0.05           # PLACEHOLDER
     review_budget: 0.004  # PLACEHOLDER
     precision_floor: 0.9  # DEC-55
+    review_only: true     # DEC-67
     lexicons: [lexicons/threat.yaml]
     llm_judge: true
     description: No threats or intimidation, including implied ones ("we will inform your employer").
 
   - id: POL-02
     name: no_abusive_language
-    version: 1.0.0
+    version: 1.2.0
     severity: HIGH
     kind: classifier
     head: abuse
     alpha: 0.10           # PLACEHOLDER
     review_budget: 0.004  # PLACEHOLDER
     precision_floor: 0.9  # DEC-55
+    tau_low_rule: clean_review_budget  # DEC-70
+    clean_review_budget: 0.01
+    review_only: true     # DEC-67
     lexicons: [lexicons/abuse.yaml]
     description: No abusive or disrespectful language.
 
   - id: POL-03
     name: no_misrepresentation
-    version: 1.0.0
+    version: 1.2.0
     severity: HIGH
     kind: classifier
     head: misrepresentation
     alpha: 0.10           # PLACEHOLDER
     review_budget: 0.004  # PLACEHOLDER
     precision_floor: 0.9  # DEC-55
+    tau_low_rule: clean_review_budget  # DEC-70
+    clean_review_budget: 0.01
+    review_only: true     # DEC-67
     lexicons: [lexicons/misrepresentation.yaml]
     llm_judge: true
     description: No misrepresentation, such as fake legal action or false urgency.
@@ -191,12 +209,15 @@ policies:
 
   - id: POL-05
     name: vulnerable_customer_care
-    version: 1.0.0
+    version: 1.2.0
     severity: MEDIUM
     kind: classifier
     head: vulnerability
     alpha: 0.20           # PLACEHOLDER
     review_budget: 0.004  # PLACEHOLDER
     precision_floor: 0.9  # DEC-55
+    review_only: true     # DEC-67, re-measured after DEC-70
+    tau_low_rule: clean_review_budget  # DEC-70
+    clean_review_budget: 0.01
     lexicons: [lexicons/vulnerability.yaml]
     description: Cues that a customer is vulnerable are handled with care.

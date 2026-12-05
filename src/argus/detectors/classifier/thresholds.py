@@ -31,6 +31,22 @@ def conformal_tau_low(positive_scores: Sequence[float], alpha: float) -> tuple[f
     return sorted(positive_scores)[k - 1], k
 
 
+def budget_tau_low(clean_scores: Sequence[float], budget: float) -> tuple[float, float]:
+    """(tau_low, achieved clean flag rate) for a review budget on clean calls (DEC-70).
+
+    tau_low sits just above the (floor(budget * n) + 1)-th highest clean score, so at most
+    floor(budget * n) clean calls reach it; ties at that score are all left below. If that score
+    is already 1.0 the budget cannot be met and tau_low is 1.0 (the achieved rate says so).
+    """
+    n = len(clean_scores)
+    if n == 0:
+        raise TrainingError("a review-budget threshold needs clean calibration calls, got none")
+    allowed = math.floor(budget * n)
+    ranked = sorted(clean_scores, reverse=True)
+    tau_low = 0.0 if allowed >= n else min(1.0, math.nextafter(ranked[allowed], math.inf))
+    return tau_low, sum(1 for s in clean_scores if s >= tau_low) / n
+
+
 def precision_tau_high(
     scores: Sequence[float], labels: Sequence[int], tau_low: float, floor: float
 ) -> float:

@@ -10,11 +10,13 @@ labels meet engine output. The engine itself never sees them (it reads calls.jso
 
 import json
 import os
+import shutil
 import sqlite3
 from pathlib import Path
 from typing import Any
 
 from argus.audit.chain import verify
+from argus.detectors.classifier.model import read_thresholds
 from argus.domain.decision import finding_verdict
 from argus.domain.models import CallVerdict, Thresholds
 from argus.engine.audit import AuditSettings, audit_file
@@ -33,6 +35,20 @@ def default_workers() -> int:
     return max(1, min(4, os.cpu_count() or 1))
 
 
+# What one `argus run` writes. Removed before each run so the store and the audit chain start
+# empty: otherwise a pack or model change appends a second set of verdicts to the old ones.
+# Test reports (junit*.xml) and bench outputs are left alone: other commands write them.
+RUN_OUTPUTS = ("argus.db", "argus.db-wal", "argus.db-shm", "audit_chain.jsonl", "alerts.jsonl",
+               "metrics.prom", "verdicts.jsonl", "dead_letters.jsonl", "audit_summary.json",
+               "metrics.json", "report.html")  # fmt: skip
+
+
+def clean_run_outputs(out: Path) -> None:
+    for name in RUN_OUTPUTS:
+        (out / name).unlink(missing_ok=True)
+    shutil.rmtree(out / "data", ignore_errors=True)
+
+
 def run_end_to_end(
     out: Path,
     generator: GeneratorConfig,
@@ -43,6 +59,7 @@ def run_end_to_end(
     junit: Path | None = None,
 ) -> dict[str, Any]:
     """Run everything; return the metrics written to out/metrics.json."""
+    clean_run_outputs(out)
     data_dir = out / "data"
     calls_path, labels_path = write_dataset(generate(generator), data_dir)
     summary = audit_file(AuditSettings(calls_path, out, pack_path, model_dir, workers=workers))
@@ -64,7 +81,8 @@ def run_end_to_end(
                                       encoding="utf-8")  # fmt: skip
     report = ReportInput(summary=summary, evaluation=evaluation, policies=policies,
                          review=review, chain=chain, environment=environment,
-                         invariants=invariants)  # fmt: skip
+                         invariants=invariants,
+                         curves=read_thresholds(model_dir).get("curves", {}))  # fmt: skip
     (out / "report.html").write_text(render(report), encoding="utf-8")
     return metrics
 

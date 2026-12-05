@@ -85,7 +85,11 @@ async def _audit(settings: AuditSettings) -> dict[str, Any]:
         open_engine(config, settings.workers, judge, on_latency=on_latency) as engine,
         AuditChain(paths.chain) as chain,
         contextlib.closing(JsonlAlertSink(paths.alerts, engine.cascade.thresholds)) as alerts,
-        contextlib.closing(SqliteRepository(paths.db, chain, (alerts, metrics))) as repository,
+        contextlib.closing(
+            SqliteRepository(
+                paths.db, chain, (alerts, metrics), thresholds=engine.cascade.thresholds
+            )
+        ) as repository,
     ):
         await warm(engine)
         started = time.perf_counter_ns()

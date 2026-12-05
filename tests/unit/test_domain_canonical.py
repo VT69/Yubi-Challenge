@@ -72,5 +72,5 @@ def test_input_hash_golden_value() -> None:
 
 def test_canonical_json_works_for_any_model() -> None:
     assert canonical_json(Thresholds(tau_low=0.25, tau_high=0.75)) == (
-        b'{"tau_high":0.75,"tau_low":0.25}'
+        b'{"review_only":false,"tau_high":0.75,"tau_low":0.25}'
     )

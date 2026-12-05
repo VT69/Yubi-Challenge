@@ -29,7 +29,9 @@ def finding_verdict(finding: Finding, thresholds_by_policy: Mapping[str, Thresho
         # A score we cannot place on a band is doubt, and doubt goes to a human.
         return Verdict.NEEDS_REVIEW
     if finding.confidence >= thresholds.tau_high:
-        return Verdict.VIOLATION
+        # A demoted head (DEC-67) has not earned automatic conviction: its surest calls go to a
+        # human. This covers Tier 3 too, which is placed on the same thresholds.
+        return Verdict.NEEDS_REVIEW if thresholds.review_only else Verdict.VIOLATION
     if finding.confidence >= thresholds.tau_low:
         return Verdict.NEEDS_REVIEW
     return Verdict.PASS
@@ -43,19 +45,35 @@ def decide(findings: Iterable[Finding], thresholds_by_policy: Mapping[str, Thres
     )
 
 
-def uncertainty(finding: Finding) -> float:
-    """How unsure a finding is, in [0, 1]: 1 at p = 0.5, on error or for review; 0 at p = 0 or 1."""
+def uncertainty(
+    finding: Finding, thresholds_by_policy: Mapping[str, Thresholds] | None = None
+) -> float:
+    """How unsure a finding is, in [0, 1]: 1 at p = 0.5, on error or for review; 0 at p = 0 or 1.
+
+    A demoted head's score at or above tau_high counts as 1.0: the model would convict, the
+    policy says only a human may (DEC-67), so it must not sink to the bottom of the queue.
+    """
     if finding.kind in {FindingKind.ERROR, FindingKind.REVIEW}:
+        return 1.0
+    cut = (thresholds_by_policy or {}).get(finding.policy_id)
+    demoted = cut is not None and cut.review_only and finding.tier is not Tier.STRUCTURAL
+    if demoted and cut is not None and finding.confidence >= cut.tau_high:
         return 1.0
     return 1.0 - abs(2.0 * finding.confidence - 1.0)
 
 
-def review_priority(findings: Iterable[Finding]) -> float:
+def review_priority(
+    findings: Iterable[Finding], thresholds_by_policy: Mapping[str, Thresholds] | None = None
+) -> float:
     """Return max(severity weight x uncertainty) over verdict-bearing findings, 0.0 if none.
 
     Signals are skipped because they never move the verdict, so they should not move the queue.
     """
     return max(
-        (f.severity.weight * uncertainty(f) for f in findings if f.kind is not FindingKind.SIGNAL),
+        (
+            f.severity.weight * uncertainty(f, thresholds_by_policy)
+            for f in findings
+            if f.kind is not FindingKind.SIGNAL
+        ),
         default=0.0,
     )

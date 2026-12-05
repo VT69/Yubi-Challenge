@@ -73,6 +73,10 @@ DEC-07, **Tasks affected**. Where task numbers are not fixed yet, the component 
 | DEC-63 | accepted (delegated) | Metamorphic claims: deterministic profile always; verdict where normalization guarantees it; Tier 2 flips measured |
 | DEC-64 | accepted (delegated) | `argus bench`: one invocation measures everything (latency inline, throughput per worker count, detection, mock-judge escalation, window ECE); no psutil |
 | DEC-65 | accepted (delegated) | In-call guard: persistent temporal monitors fed per turn, prefix re-scan for Tier 1 and stateless Tier 0, block CRITICAL only, stream must equal post-call Tier 0-1 findings |
+| DEC-66 | accepted (delegated) | SUBMISSION.md: whole file counted with `wc -w` (≤ 800), numbers only from a `bench.json` measured at the T17 commit, figures not in it left out or [TO FILL] |
+| DEC-67 | accepted (delegated) | Precision-floor demotion: pack flag `review_only` per Tier 2 head when held-out conviction precision (Wilson LB) < `precision_floor`; capped in `decide()`; POL-01/02/03 demoted |
+| DEC-68 | accepted (delegated) | Bench scenarios: realistic ~4% and clean-only on family D, demotion evidence set, escalation counted by the engine's routing rule (mock-judge run dropped) |
+| DEC-69 | **proposed** (not applied) | Review volume at realistic prevalence: raise POL-03 tau_low to 0.30 and take the POL-02 head out of review routing pending retraining; floor still ~17% |
 
 ---
 
@@ -1220,3 +1224,222 @@ classifier/thresholds.py (`reliability`), runner.py (`score_run`), engine timers
 **Why.** Sharing the monitor code is what makes "the same monitors run in-call" true rather
 than a second implementation that can drift; the agreement test is the proof.
 **Tasks affected.** policies/rules/temporal_rule.py, engine/guard.py, cli `guard-replay`.
+
+## DEC-66 — README and SUBMISSION numbers and word count (T18)
+
+**Decision.**
+- **Word count** is the strictest reading: every whitespace-separated token of the whole file,
+  headings, header fields and markdown included (`wc -w SUBMISSION.md`), must be ≤ 800.
+- **Numbers** come only from `out/bench.json`, re-measured by `argus bench` at commit 3c51393
+  (T17), so they describe the submitted code. Detection, calibration and operations matched
+  the T16 run exactly; only latency and throughput moved (noise on a shared 2-core VM).
+- **Figures that are not in `bench.json`** are kept out of SUBMISSION.md even where a test
+  measured them: the S10 Wilson bounds (DEC-61), the guard latency (DEC-65) and the Docker
+  timing (DEC-59). S10 appears only as its floor (0.90, a config value); the `make run` wall
+  time is [TO FILL] from the T19 fresh-clone timing.
+- **Header fields** (Candidate Name, Institution & Roll Identifier, GitHub Repository Link,
+  Target Commit Hash) are headings under "Submission Header", with the exact template text.
+- **README describes what exists**, not ARCHITECTURE's plan: no FastAPI, no PSI/SPC
+  monitoring, no queue/webhook ingest; these are listed as not built.
+**Why.** A reviewer checks numbers against `bench.json`; a number from another source, or
+from older code, can't be traced and costs credibility in the defense.
+**Tasks affected.** README.md, SUBMISSION.md; T19 (re-run `make bench` at the freeze commit
+and refresh §6 if numbers moved; fill the `make run` time).
+
+## DEC-67 — Precision-floor demotion (pre-freeze)
+
+**Decision.**
+- **Rule.** A Tier 2 head may convict on its own (score ≥ tau_high → VIOLATION) only if its
+  conviction precision on held-out family D has a Wilson 95% lower bound at or above its
+  `precision_floor` (0.9, the same floor DEC-55 applies on calibration). Otherwise it is
+  `review_only`: a score that would convict goes to NEEDS_REVIEW instead. A head with no
+  convictions to measure (0/0) has no evidence and is demoted (fail safe).
+- **Where.** `review_only` is a per-policy field in the policy pack (compliance-owned, part of
+  the pack hash and so of the engine version). The detector copies it into `Thresholds`, and
+  `finding_verdict` caps any non-Tier-0 finding of a demoted policy at NEEDS_REVIEW. The LLM
+  judge is placed on the same thresholds, so it cannot convict for a demoted head either.
+  Tier 0 violations are untouched (S4).
+- **Evidence.** 3,000 fresh family-D calls, seed 3800 (evaluation range, used by nothing
+  else), real engine: POL-01 0/0 convictions; POL-02 34 TP / 543 FP (LB 0.042); POL-03 27/27
+  (LB 0.875); POL-04 45/45 (LB 0.921); POL-05 101/102 (LB 0.947). POL-01, POL-02 and POL-03
+  are demoted. `argus bench` re-measures this set (seed + 100) and prints whether each flag
+  agrees with the evidence.
+- **Versions.** POL-01/02/03 go to 1.1.0, the pack to 1.2.0. The model fit check includes the
+  policy version, so the model was retrained (`argus train`): every tau is identical; the
+  model bytes and sha256 changed (training is not byte-identical, see README).
+- **Review priority.** A demoted head's score at or above tau_high counts as fully uncertain
+  (1.0), so a sure threat ranks at the top of the queue instead of the bottom
+  (`SqliteRepository` now receives the thresholds).
+- **Consequence.** CRITICAL alerts fire only on VIOLATION, so a demoted POL-01 hit no longer
+  alerts; it is a top-priority review item instead.
+**Why.** The decision function's promise is that VIOLATION means certain. On held-out data
+POL-02 convicted 543 innocent calls for 34 right ones; a head that cannot show held-out
+precision has not earned automatic conviction. Demotion trades automation for precision and
+keeps recall (caught recall is unchanged: a demoted hit still reaches a human).
+**Limits.** The rule looks at held-out family D only, as specified. On fresh A–C calls POL-05
+still convicts falsely (30 FP of 109 convictions in the T16 bench); applying the floor to both
+groups would demote POL-05 too (open question for Vaibhav). The evidence set is
+violation-dense (~48%), so precision at production prevalence is lower; the realistic
+scenario (DEC-68) measures the false convictions that remain.
+**Tests.** `tests/unit/test_demotion.py` (properties: a demoted head never yields VIOLATION for
+any findings and bands; demotion is exactly min(verdict, NEEDS_REVIEW) except Tier 0; queue
+priority), `tests/integration/test_demotion_engine.py` (all 200 sample calls through the real
+engine with the mock judge: no demoted finding convicts; non-vacuous). Mutation-checked:
+removing the cap fails 5 of 6. The shared `thresholds()` strategy now draws `review_only`, so
+S3/S4 properties also run over demoted bands.
+
+## DEC-68 — Operating scenarios in `argus bench` (pre-freeze)
+
+**Decision.**
+- **realistic:** fresh family-D calls (default 4,000, seed + 30) with every injection rate ×
+  0.065, which gives about 4% of calls with any violation (measured: × 0.06 → 3.8%). The
+  realised prevalence is measured from the labels and reported.
+- **clean:** family-D calls (default 2,000, seed + 40) with every rate 0; calls that still
+  carry a label are dropped (the schedule over-contacts a borrower by chance in ~0.07% of
+  calls), so every VIOLATION or NEEDS_REVIEW is a pure cost.
+- **demotion:** the DEC-67 evidence set (3,000 D calls, seed + 100 = 3800).
+- **Prevalence** of the main dataset is recorded in `environment.dataset` (all and per family).
+- **Escalation** = calls with at least one finding the engine would send to the judge, counted
+  with `engine.cascade.needs_judge` (extracted from the cascade, so the bench and the engine
+  share one rule) on the run without a judge; plus judge requests per call. The separate
+  mock-judge run is dropped: the mock's own findings measured nothing real.
+**Why.** The main set is violation-dense on purpose (recall needs positives); review volume
+and false-alarm cost only mean something at production prevalence.
+
+## DEC-69 — Review volume at realistic prevalence (PROPOSED, not applied)
+
+**Status: superseded by DEC-70** (Vaibhav's operating-point override). Kept for the record.
+
+**Problem (measured, `argus bench`).** At ~4% prevalence (seed 3730, 4,000 D calls) 97.6% of
+calls are NEEDS_REVIEW; on clean calls (seed 3740, 2,000) 99.9%. On the clean set the share of
+calls each policy alone forces to review: POL-02 100%, POL-03 95.6%, POL-01 8.9%, INV-01 4.2%
+(unknown or invalid timezone, by design), POL-04 3.5%, INV-07 0.8%. POL-02's tau_low is 0.0093
+and POL-03's 0.0179: the conformal rule puts tau_low at the 10th-percentile positive score, and
+these heads give many positives near-zero scores.
+**Trade-off curves** (Tier 2 path only; positives from the seed-3800 D set and the A–C calls of
+an `argus run` at seed 3100, scored with the pre-retrain model, whose taus are identical):
+
+| Head | tau_low | Clean calls flagged | D recall | A–C recall |
+| --- | ---: | ---: | ---: | ---: |
+| POL-02 | 0.0093 (now) | 100% | 100% | 100% |
+| POL-02 | 0.10 | 49.6% | 62.7% | 74.2% |
+| POL-02 | 0.50 | 18.9% | 21.1% | 61.8% |
+| POL-03 | 0.0179 (now) | 95.6% | 100% | 100% |
+| POL-03 | 0.20 | 7.0% | 60.3% | 80.4% |
+| POL-03 | 0.30 | 0.2% | 53.4% | 77.3% |
+| POL-01 | 0.1398 (now) | 8.9% | 93.0% | 100% |
+| POL-01 | 0.20 | 0% | 1.6% | 70.9% |
+| POL-04 | 0.625 (now) | 3.5% | 100% | 100% |
+| POL-04 | 0.70 | 0.7% | 94.3% | 100% |
+
+**Whole-system review rate** (`decide()` re-run on the stored findings):
+
+| Option | Clean review | Realistic review | Caught recall cost |
+| --- | ---: | ---: | --- |
+| now | 99.9% | 97.6% | none |
+| A: POL-03 0.30 | 99.9% | 97.6% | POL-03 D 53.4%, A–C 77.3% (POL-02 still flags all) |
+| B: A + POL-02 0.50 | 32.0% | 31.5% | + POL-02 D 21.1%, A–C 61.8% |
+| C: A + POL-02 head out of routing | 16.7% | 17.5% | + POL-02 caught 0% from Tier 2 |
+| D: C + POL-04 0.70 | 14.2% | 15.3% | + POL-04 D 94.3% (Wilson LB ≈ 0.88 < 0.90: breaks S10) |
+
+**Recommendation.** No option reaches 5% without breaking the S10 recall floor or dropping a
+policy. Recommended: option C as an interim (POL-03 tau_low set to 0.30, giving up that head's alpha = 0.10
+conformal guarantee; POL-02's
+head removed from review routing and retrained with a punctuation-stripped view and more abuse
+data), stating the POL-02/POL-03 recall cost openly. The remaining ~17% is POL-01 (CRITICAL,
+S10-bound), unknown timezones and POL-04, which is the honest floor of this design. A further
+lever is letting the LLM judge clear band findings for non-CRITICAL heads (today it can only
+escalate), which is a design change.
+**Not applied** pending Vaibhav's decision: changing alpha changes the conformal guarantee and
+needs a retrain; dropping POL-02 from routing loses its only automated path to review.
+
+## DEC-70 — Operating points: recall floor where a miss is a breach, review budget elsewhere
+
+**Status:** accepted (Vaibhav's override of DEC-69; details delegated).
+**Diagnosis.** tau_low was already calibrated on the per-call max score (DEC-24, `best_per_call`),
+not on windows. On 2,000 clean family-D calls (seed 3740) the old thresholds flagged: POL-02
+100% (tau_low 0.0093; clean median score 0.059, p90 1.0), POL-03 95.6% (0.0179; median 0.046),
+POL-01 8.9%, POL-04 3.5%, POL-05 0.1%. Conformal tau_low sits at the 10th-percentile positive,
+and those heads give many positives near-zero scores. Feature contributions showed the POL-02
+head keying on everyday agent words shared with the training abuse phrases ("like", "up",
+"don't"), which D's casual phrasing uses in innocent sentences.
+**Rule.** `tau_low_rule` per Tier 2 policy in the pack:
+- `conformal_recall` (CRITICAL: POL-01, POL-04): unchanged, k-th smallest calibration positive;
+  S10 still applies. The schema rejects any other rule on a CRITICAL policy.
+- `clean_review_budget` (HIGH/MEDIUM: POL-02, POL-03, POL-05): tau_low just above the
+  (floor(b * n) + 1)-th highest per-call score of the n clean calibration calls, b = 0.01, so at
+  most 1% of clean calibration calls reach it (ties stay below). `budget_tau_low`.
+- Precision-floor demotion (DEC-67) unchanged and re-checked: after the retrain POL-05's tau_high
+  fell to 0.25 and its held-out would-convict precision was 135/181 (lower bound 0.678), so
+  POL-05 is now `review_only` too. POL-04 (42/42, 0.916) still convicts.
+**Abuse hard negatives.** Training and calibration data (families A–C, never D) get a benign
+sentence sharing words with the abuse phrases in 15% of calls (`benign_abuse` slot,
+`abuse_negative_rate`, the same rate as the existing hard negatives, own seeded stream; 0 by
+default, so the sample and every other dataset are byte-identical). Effect on clean D: POL-02
+from 18.9% to 17.8% at its new threshold (small). A 0.5 rate was tried and rejected: POL-02
+13.8% but POL-04 11.9%; choosing it from D results would also be fitting to the test set.
+**Result** (`argus bench`, D scenarios): realistic (4.3% violating) NEEDS_REVIEW 97.6% → 32.6%
+[31.1, 34.0]; clean 99.9% → 33.5%, zero false VIOLATIONs (was 2); realistic VIOLATIONs 89, all
+correct. Caught recall at the realistic point: POL-01 21/21, POL-04 13/13, POL-05 10/10, POL-03
+8/13, POL-02 1/14.
+**Target not met: 5% is unreachable under the constraints.** Realistic review sources (share of
+calls, sole reason): POL-02 17.8% (13.6%), POL-01 10.5% (7.6%), unknown timezone 3.7% (2.4%),
+POL-04 2.4%, POL-05 1.9%. POL-01 alone (CRITICAL, recall floor) plus unknown timezones exceed
+5%. The POL-01 curve on fresh D (seed 3750): 0.4% of clean calls flagged gives recall 0.53,
+far below the 0.90 S10 floor (isotonic scores are coarse steps, so budgets clump). POL-02's 1% budget, set on calibration family C, becomes 17.8% on D: the head
+does not separate on D (at 11.5% of clean calls flagged its recall is 8%). Taking POL-02's head out
+of routing would bring realistic review to about 19% (its sole-reason share); not applied, as it
+drops the only automated path for abuse.
+**Bench additions.** Review-source breakdown per scenario; recall vs clean review rate per head
+(`bench_curves.py`, fresh D seed 3750) as a table in BENCHMARKS.md and `bench_figures/
+recall-review.svg`; the same curve on the training evaluation set is stored in thresholds.json
+and drawn inline in `out/report.html`.
+
+## DEC-71 — Tier 2 generalization attempt: C-only selection, rejected on the held-out gate
+
+**Status:** accepted (delegated). Outcome: the selected candidate was rejected; the shipped model
+is byte-identical to the DEC-70 model (sha256 53a5715144ac…).
+**What was built.**
+- Lexicon features: per Tier 2 policy lexicon (abuse, injection, leak, misrepresentation,
+  threat, vulnerability), the best Tier 1 hit score in the agent text and in the context text,
+  with negation and benign cues applied as in Tier 1 (`LexiconScores`, `LexicalMatcher.
+  text_scores`). Lexicon files were not edited.
+- A configurable featurizer (`FeatureParams`: min_df, max_df, max_features, word/char block
+  weights, lexicon weight) and logistic C. With defaults it builds the pre-DEC-71 featurizer
+  exactly, so the old artifact reproduces byte for byte.
+- Training-only template families E (terse SMS-style English) and F (heavy Hinglish), with
+  their own mutation profiles. Disjointness tests: no normalized template shared with D,
+  word-trigram overlap D vs E–F 0.000.
+- `argus tune`: coordinate descent over a fixed grid, writing every trial to `out/tune.json`.
+**How D was kept out of selection.** The plan is fixed in code (`TUNING_PLAN`): fit on
+A+B+E+F (seed 1000), set thresholds by the DEC-70 rules on fresh A+B+E+F calls (seed 1300),
+score on fresh family-C calls (seed 2500). `argus tune` refuses any plan containing D (tested),
+and no D data is generated during tuning. Objective = share of clean C calls any head flags +
+(1 − mean caught recall). Feasible only if recall-floor heads keep recall ≥ 1 − 2α on C. D was
+evaluated once, after selection, by `argus train`.
+**Sweep (family C).** Lexicon weight 0 → 3: mean recall 0.053 → 0.595, clean C calls flagged
+1.5% → 2.9% (at logistic C 3: 0.1%). Weight 10: no gain (recall 0.596, 5.1% flagged). Logistic
+C: 3 best (0.1 and 0.3 worse). min_df 5, max_df 0.3, smaller vocabularies, and unequal
+word/char weights: no improvement. Selected: lexicon weight 3, logistic C 3, the rest at
+defaults. Every trial was infeasible on C because POL-04 caught nothing when its threshold
+came from training-family positives; this did not separate candidates.
+**Held-out result (one evaluation).** Recall C → D at the DEC-70 operating points: POL-01
+1.00 → 0.017 (old model 0.97), POL-02 0.58 → 0.94, POL-03 0.48 → 0.55, POL-04 0.99 → 1.00,
+POL-05 0.99 → 0.44 (old 0.99). Clean D calls flagged: POL-02 77% (old 18%), POL-01 2.2%. POL-01
+breaks the S10 floor (0.90), so the candidate was rejected. Rejecting a candidate on a fixed
+safety gate uses one bit of D; trying further variants on D would be selecting on the test set,
+so none were tried.
+**Why it failed (diagnosis, no selection).** Every threat template in A, B, C (and E, F) hits
+the threat lexicon (scores 0.6–0.9); D's two threats ("cops will knock on your door", "your
+manager is going to hear") hit nothing. With lexicon features the threat head became a lexicon
+proxy: perfect on C, blind on D. C could not reveal this, because its threats use vocabulary
+the lexicon covers. A lexicon is a list of words, and a new phrasing outside the list is
+exactly the shift D tests.
+**Consequence.** Held-out realistic NEEDS_REVIEW stays at the DEC-70 level (32.6%), above the
+≤15% target. The tooling (lexicon features, E/F, `argus tune`) stays in the code, off by default,
+for a future attempt with a selection set that has its own vocabulary shift.
+**Other fixes in this task.** `argus run` clears its own outputs (store, chain, verdicts,
+report, data) before each run; test reports and bench files are kept; `argus audit` keeps
+append semantics for replay (S6). POL-04 convicts only at 1.0 by design: its isotonic map has
+steps 0.75, 0.80, 0.81 and then 1.0, so no step in [0.9, 1.0) can meet the 0.9 precision floor
+(DEC-55).
