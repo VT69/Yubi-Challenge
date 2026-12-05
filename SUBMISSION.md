@@ -10,7 +10,7 @@ Vellore Institute of Technology | 23BAI10108
 https://github.com/VT69/Yubi-Challenge
 
 ### Target Commit Hash
-[TO FILL]
+4cf0c05cf3af750d06e560faa349fcca972d2220 (code frozen at this commit; the next commit only records this hash)
 
 ## 1. Problem Definition
 
