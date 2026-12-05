@@ -77,6 +77,8 @@ DEC-07, **Tasks affected**. Where task numbers are not fixed yet, the component 
 | DEC-67 | accepted (delegated) | Precision-floor demotion: pack flag `review_only` per Tier 2 head when held-out conviction precision (Wilson LB) < `precision_floor`; capped in `decide()`; POL-01/02/03 demoted |
 | DEC-68 | accepted (delegated) | Bench scenarios: realistic ~4% and clean-only on family D, demotion evidence set, escalation counted by the engine's routing rule (mock-judge run dropped) |
 | DEC-69 | **proposed** (not applied) | Review volume at realistic prevalence: raise POL-03 tau_low to 0.30 and take the POL-02 head out of review routing pending retraining; floor still ~17% |
+| DEC-72 | accepted (delegated) | NEEDS_REVIEW by source on clean/realistic D: heads dominate; unknown timezone is the injected 4% zone fault (kept); compliant calls already log AI_DISCLOSED; no generator or rule change |
+| DEC-73 | accepted (Vaibhav, option 1) | POL-02 false flags on clean D come from casual tokens shared with two training insults, not firm collection language; no retrain or feature change; `scripts/pol02_diagnostic.py` reproduces it |
 
 ---
 
@@ -1443,3 +1445,96 @@ report, data) before each run; test reports and bench files are kept; `argus aud
 append semantics for replay (S6). POL-04 convicts only at 1.0 by design: its isotonic map has
 steps 0.75, 0.80, 0.81 and then 1.0, so no step in [0.9, 1.0) can meet the 0.9 precision floor
 (DEC-55).
+
+## DEC-72 — NEEDS_REVIEW by source; generator data assumptions unchanged
+
+**Question.** Is a non-ML review source large only because generated compliant calls lack a
+structured event a real platform would log (for example `AI_DISCLOSED`)? If so, fix the
+generator, not the rule.
+**Measured (`argus bench`, `operations.review_sources`).** Each NEEDS_REVIEW call counts once per
+source; "sole" is the number of calls where that source is the only reason.
+
+| Source | Clean D (seed 3740, 2,000) | Realistic D (seed 3730, 4,000) |
+| --- | --- | --- |
+| head POL-02 abuse | 378 (18.9%), sole 302 | 711 (17.8%), sole 542 |
+| head POL-01 threats | 187 (9.4%), sole 139 | 419 (10.5%), sole 302 |
+| unknown timezone (INV-01) | 83 (4.2%), sole 53 | 146 (3.7%), sole 96 |
+| head POL-05 vulnerability | 46 (2.3%), sole 38 | 76 (1.9%), sole 51 |
+| head POL-04 injection | 43 (2.2%), sole 20 | 94 (2.4%), sole 45 |
+| head POL-03 misrepresentation | 12 (0.6%), sole 10 | 34 (0.9%), sole 20 |
+| review trigger INV-07 amounts | 16 (0.8%), sole 13 | 42 (1.1%), sole 32 |
+| INV-04 template miss | 0 | 7 (0.2%), sole 2 |
+| review trigger INV-08 | 0 | 1 (0.0%), sole 0 |
+| detector error | 0 | 0 |
+
+**Findings.**
+- `AI_DISCLOSED`: compliant calls already log it (`simulate/grammar.py`, `build_call`); only the
+  planned INV-04 violations (missing, late) lack it in time. The template-miss path fires on 0
+  clean calls, so it is not a review driver and there is nothing to fix.
+- Unknown timezone: the generator records a missing zone on 2% of calls and the invalid key
+  `"IST"` on another 2% (`simulate/metadata.py`). Reproducing both sets, every clean
+  `tz_unknown` review (83/83) is one of those calls (44 missing, 39 invalid); on realistic,
+  146 of 148 plus one INV-02 cap review. With the zone unknown, INV-01 judges the start in all
+  five candidate zones (Kolkata to New York, 10.5 h apart) against an 11 h window, so almost
+  no start time is inside everywhere: NEEDS_REVIEW is the correct DEC-28 outcome.
+**Decision.** No generator change and no rule change. The zone fault is a deliberate data-quality
+injection, not a missing platform event; lowering its rate would only tune the data to the
+metric. CRITICAL recall floors and every threshold are unchanged.
+**Data assumptions (stated in SUBMISSION §6).** Compliant calls log `AI_DISCLOSED`; 4% of calls
+carry a missing or invalid customer zone.
+**Follow-up (not done).** A real platform could narrow the candidate zones from the account
+record or the phone country code before falling back to DEC-28; that is a rule change and
+needs its own decision.
+
+## DEC-73 — POL-02 (abuse) false flags on clean D: diagnosis, no retrain
+
+**Question.** The abuse head flags 18.9% of clean family-D calls while the other 1%-budget heads
+flag 0.6–2.3%. Is firm but legitimate collection language (overdue, final reminder, pay today, a
+factual legal notice) driving it? If so, add respectful firm-language hard negatives to the
+training families only, select on C only, retrain.
+**Method.** Shipped model (`models/`, sha256 53a57151…), flag = per-call max POL-02 score >=
+tau_low (0.2941). Clean calls only. Contributions = logistic-regression coefficient x TF-IDF value,
+summed over each flagged call's best window.
+**Flag rates.**
+
+| Set | Flagged |
+| --- | --- |
+| (a) calibration C, seed 2000 (as `argus train` builds it) | 1 / 1,412 = 0.07% |
+| (b) fresh clean A–C, seed 3760 (evaluation range, unused elsewhere) | 0 / 2,000 = 0.00% |
+| (c) clean D, seed 3740 (the bench clean set) | 378 / 2,000 = 18.90% |
+
+The budget rule holds on familiar phrasing; the gap is a phrasing shift.
+**What drives (c).** Top features: `like`, `up`, `don` / `n't`, char n-grams ` up.`, `like `, plus
+context function words. In the 378 flagged windows: "n't" 371, "looks like" 312, "matched up"
+291 (D's benign "Got it, all matched up.", "Looks like ₹X hasn't been paid back yet.", "Don't
+worry, cops aren't involved in KYC"). Two training insults carry the same tokens: "People like
+you are a burden, just pay up." (A) and "Don't act smart, you idiot." (B). Only 4 of 378 flagged
+windows contain a collection or firmness word (overdue, final, reminder, today, legal, notice,
+due, outstanding, penalty, late fee, immediately).
+**Causal check.** Rewriting only "matched up" → "matched", "looks like" → "it seems" and
+contractions → full forms (meaning kept, including "has not been paid back yet") and rescoring:
+0 of 378 windows stay at or above tau_low.
+**Answer.** No: register (casual function words), not collection firmness. The DEC-70 benign
+negatives already reuse some of these words ("Would you like…", "Just let me pull up…", "Don't
+hesitate…") at 15% of training calls, and did not prevent it.
+**Decision.** No retrain. The task's condition for retraining (firm language) is false, and the
+remedy that fits the real cause (benign training sentences built around "like", "up." and
+contractions) would be chosen from D's false positives: selection on the test set, which DEC-71
+rules out. C cannot show the problem (0.07%), so a C-selected variant has nothing to select on.
+CRITICAL recall floors, the precision-floor demotion and all thresholds are unchanged.
+**Baseline kept (bench, `out/bench.json`).** POL-02 held-out caught recall 28.0% (7/25, Wilson
+[14.3%, 47.6%]), precision 7.1%; realistic NEEDS_REVIEW 32.6%.
+**Options considered (Vaibhav chose 1).**
+1. Leave as is and present the diagnosis (recommended for the freeze): the cause is explained and
+   reproducible, and nothing is tuned on D.
+2. One pre-registered experiment: generate benign sentences mechanically from the *training*
+   abuse phrases' own tokens (every non-insult word of each A/B/E/F abuse phrase, used benignly),
+   add them to A/B at a fixed rate, retrain, and evaluate once on D against a fixed gate (POL-02
+   clean D flag rate, POL-02 held-out recall not lower, S10 green). Disclose that the motivation
+   came from D. Costs one more look at D.
+3. Feature change for the abuse head (e.g. drop single function-word features): same D-leak
+   caveat as 2, and a larger model change before the freeze.
+**Reproduce.** `uv run python scripts/pol02_diagnostic.py` (about 20 s, read-only) prints every
+number above: the three flag rates, the top features, the firmness-word count, the most common
+flagged turns and the rewrite check. `tests/integration/test_pol02_diagnostic.py` (marked slow)
+pins them.

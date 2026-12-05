@@ -162,7 +162,7 @@ policies/           lending_v1.yaml (the policy pack) + lexicons/*.yaml
 models/             classifier.joblib, thresholds.json, MODEL_CARD.md
 data/sample/        200 seeded sample calls + labels
 docs/               ARCHITECTURE.md, DECISIONS.md
-scripts/            pin_base_image.sh
+scripts/            pin_base_image.sh, pol02_diagnostic.py (why the abuse head flags clean held-out calls)
 src/argus/
   domain/           models, enums, decide(), canonical JSON + hashing, stats, ports (no I/O)
   normalize/        text views with offset maps, spoken numbers, PII + checksums, timezone, enrich
@@ -278,10 +278,15 @@ for any findings and bands, and on every sample call through the real engine wit
   `make bench`).
 - **Review volume is still about a third of calls.** At realistic prevalence (4.3% violating,
   family D) 32.6% of calls go to NEEDS_REVIEW (34.6% on fresh A–C calls), 33.5% of clean calls (`argus bench`, "Why calls
-  go to review"). The POL-02 abuse head flags 17.8% of clean held-out calls although its budget
+  go to review"). The POL-02 abuse head flags 18.9% of clean held-out calls although its budget
   is 1% on calibration data: it does not separate abuse on D's phrasing (recall 8% at 11.5% of
   clean calls). POL-01 (CRITICAL, recall floor) flags 10.5%. The 5% target needs POL-01 below
   its S10 floor, so it is not met (DEC-70).
+- **Why the abuse head flags clean D calls.** It keys on casual words it shares with two
+  training insults ("like", "pay up.", "don't"), not on collection language: it flags 0.07% of
+  clean calibration calls, 0.00% of fresh clean A–C and 18.9% of clean D, and rewriting those words
+  clears all 378 flags. `uv run python scripts/pol02_diagnostic.py` reproduces this (DEC-73). The
+  head is review-only, so it costs review volume, never a wrong conviction.
 - **Low recall where the budget binds.** At the budget operating points held-out caught recall
   is POL-03 39% and POL-02 28% on the main set (1/14 abuse calls in the realistic scenario).
 - **Demoted heads never convict.** POL-01/02/03/05 failed the held-out precision floor

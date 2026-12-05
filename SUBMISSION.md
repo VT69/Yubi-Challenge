@@ -26,19 +26,17 @@ What a compliance officer gets:
 2. Hard invariants checked on structured events, final: no model overrules them.
 3. Semantic policies scored and calibrated; doubtful calls queued by severity × uncertainty;
    a detector error never passes a call.
-4. CRITICAL alerts quoting the turn, e.g. a balance disclosed to a spouse before
-   verification.
+4. CRITICAL alerts quoting the offending turn.
 5. Every verdict hash-chained, so later edits are detectable.
 
-**Trade-off:** a missed threat is a breach, but a flood of reviews makes auditing useless. So
+**Trade-off:** a missed threat is a breach, but a review flood makes auditing useless:
 CRITICAL heads keep a recall guarantee, others a review budget; ML convicts only where
 held-out precision is proven.
 
 ## 3. User Interface Design wherever applicable
 
 `make run` writes a self-contained `out/report.html`: verdicts, per-policy precision/recall,
-latency, ranked review queue, invariant test status, chain check. The CLI also audits,
-benchmarks, tunes and verifies chains.
+latency, ranked review queue, invariant test status, chain check.
 
 ## 4. System Architecture & Technical Approach
 
@@ -47,10 +45,9 @@ timezones) → partition by borrower → cascade: Tier 0 rules and temporal moni
 lexicons, Tier 2 TF-IDF + logistic regression with isotonic calibration, optional
 escalate-only LLM judge → SQLite, idempotent.
 
-CRITICAL heads: τ_low = s₍ₖ₎, the k-th smallest calibration-positive score, k = ⌊α(n+1)⌋, so
-P(s ≥ τ_low) ≥ 1 − α. Others: τ_low just above the (⌊0.01·n⌋+1)-th highest clean score.
-Verdict = max over findings in the order PASS < NEEDS_REVIEW < VIOLATION, so adding a finding
-never lowers it.
+CRITICAL heads: τ_low = s₍ₖ₎, the k-th smallest calibration-positive score, k = ⌊α(n+1)⌋, so P(s ≥
+τ_low) ≥ 1 − α. Others: τ_low just above the (⌊0.01·n⌋+1)-th highest clean score. Verdict = max over
+findings (PASS < NEEDS_REVIEW < VIOLATION), so adding a finding never lowers it.
 
 ## 5. Invariants, Concurrency & Edge Conditions
 
@@ -65,8 +62,8 @@ tests: window boundaries, unknown zones, invalid UTF-8, injection.
 One `argus bench` run (`out/bench.json`), 2-core AMD EPYC 7763, Python 3.12.3. Main set: seed
 3700, 2,000 calls (A–C plus held-out D), 50.9% violating.
 
-- **Latency per call:** p50 10.6 ms, p95 21.3 ms, p99 33.3 ms.
-- **Throughput** (with storage): 63.5 calls/s on 1 worker, 79.9 on 2: 55× the 1.16/s average,
+- **Latency per call:** p50 11.0 ms, p95 19.6 ms, p99 27.3 ms.
+- **Throughput** (with storage): 61.3 calls/s on 1 worker, 74.2 on 2: 53× the 1.16/s average,
   5× a ~12/s peak.
 - **Invariants:** INV-01…07 caught recall 100%, in-distribution and held-out; hybrid INV-08
   65.8% → 22.5%; zero false VIOLATIONs.
@@ -75,27 +72,28 @@ One `argus bench` run (`out/bench.json`), 2-core AMD EPYC 7763, Python 3.12.3. M
 - **Realistic held-out** (seed 3730, 4,000 D calls, 4.3% violating): NEEDS_REVIEW 32.6%
   [31.1, 34.0]; 89 VIOLATIONs, all correct; 17 of 171 violating calls passed (abuse 13,
   misrepresentation 3, INV-08 1).
-- **Realistic familiar** (seed 3735, A–C, 4.6%): NEEDS_REVIEW 34.6%; 4 of 183 passed.
-- **Clean** (seed 3740, 2,000 D calls): NEEDS_REVIEW 33.5%, zero false VIOLATIONs.
-- `make run` wall time: [TO FILL].
+- **Clean** (seed 3740, 2,000 D calls): NEEDS_REVIEW 33.5%, zero false VIOLATIONs. By source (% of
+  calls, clean/realistic; sole source bracketed): abuse 18.9/17.8 (15.1/13.6), threats 9.4/10.5
+  (7.0/7.6), unknown zone 4.2/3.7 (2.7/2.4), others ≤ 2.4 each, INV-04 template miss 0/0.2, errors
+  0. Assumed: compliant calls log `AI_DISCLOSED`; 4% lack a valid zone (reviewed by design).
+- **`make run`:** 103 s, fresh clone, no build cache.
 
 ## 7. Trade-Off Analysis & Scalability Limits
 
-Operating-point rule: a recall floor where a miss is a breach (threats, injection leaks), a
-review budget elsewhere (≤1% of clean calibration calls per head). It cut realistic review
-from 97.6% to 32.6%, at the recall cost shown above.
-
-Review stays high: the threat head flags 10.5% under its recall floor; the abuse head's 1%
-budget becomes 17.8% on unseen phrasing. Lexicon features chosen on family C alone made the
-threat head a lexicon proxy (recall 1.00 on C, 0.02 on D): rejected, not tuned on D. Heads
-below the held-out precision floor never convict. Data is synthetic; at 10× load the limits
-are reviewers, LLM spend and the single SQLite writer.
+The operating point (§2, §4) cut realistic review from 97.6% to 32.6%. It stays high (§6): the
+threat head sits under its recall floor, and the abuse head (0.0% of fresh clean A–C, 18.9% of clean
+D) keys on casual words from two training insults ("like", "pay up", "don't"); rewriting them clears
+all 378 flags. Nothing was tuned on D (`scripts/pol02_diagnostic.py` reproduces this); in
+production, more varied training phrasing and review-queue labels feed retraining; demotion means
+the head never convicts. Data is synthetic; at 10× load the limits are reviewers, LLM spend and the
+single SQLite writer.
 
 ## 8. AI Assistance Audit Log
 
 - **Tools:** Claude Code (Anthropic) assisted in writing the code and tests, working from my task prompts under rules I set (read-only git, decisions logged in `docs/DECISIONS.md`).
-- **My role:** architecture, policy design, the binding decisions (the precision floor for
-  automatic conviction, the held-out recall floor), reviewing every diff, committing.
+- **My role:** architecture, policy design, the binding decisions (the precision floor for automatic
+  conviction, the held-out recall floor), reviewing each task's report, design decisions and test
+  results, committing.
 - **One error in depth:** measuring held-out recall, one call kept a valid Aadhaar in its
   "redacted" text ("reads386907242987"). The PII finder bounded numbers by non-word
   characters, so digits glued to a word were invisible. Numbers are now bounded by non-digits,
